@@ -1,0 +1,6 @@
+{
+  "name": "Local Lemon Car",
+  "description": "Local cars for sale featuring real-time location radius filtering and direct seller messaging.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

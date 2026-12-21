@@ -1,0 +1,1752 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything unless explicitly permitted below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- DOMAIN VALIDATION HELPERS ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 120)) &&
+             data.city is string && data.city.size() <= 80 &&
+             (!('bio' in data) || data.bio == null || (data.bio is string && data.bio.size() <= 250)) &&
+             data.preferredRadiusMiles is int && data.preferredRadiusMiles >= 5 && data.preferredRadiusMiles <= 250 &&
+             data.notifyMessages is bool &&
+             data.notifySavedSearches is bool &&
+             (!('verifiedSeller' in data) || data.verifiedSeller is bool) &&
+             (!('verifiedAt' in data) || data.verifiedAt == null || isValidTimestamp(data.verifiedAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFavorite(data, listingId) {
+      return data.listingId is string && data.listingId == listingId && data.listingId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.price is int && data.price >= 0 && data.price <= 10000000 &&
+             data.year is int && data.year >= 1950 && data.year <= 2030 &&
+             data.mileage is int && data.mileage >= 0 && data.mileage <= 2000000 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.imageKey is string && data.imageKey.size() >= 1 && data.imageKey.size() <= 40 &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 200000)) &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidHistoryItem(data, listingId) {
+      return data.listingId is string && data.listingId == listingId && data.listingId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.price is int && data.price >= 0 && data.price <= 10000000 &&
+             data.year is int && data.year >= 1950 && data.year <= 2030 &&
+             data.mileage is int && data.mileage >= 0 && data.mileage <= 2000000 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.imageKey is string && data.imageKey.size() >= 1 && data.imageKey.size() <= 40 &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 200000)) &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             isValidTimestamp(data.viewedAt) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSavedSearch(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+             (!('locationLabel' in data) || data.locationLabel == null || (data.locationLabel is string && data.locationLabel.size() <= 80)) &&
+             (!('make' in data) || data.make == null || (data.make is string && data.make.size() <= 40)) &&
+             (!('model' in data) || data.model == null || (data.model is string && data.model.size() <= 40)) &&
+             data.keyword is string && data.keyword.size() <= 60 &&
+             data.bodyType in ['All', 'Sedan', 'SUV', 'Coupe', 'Hatchback', 'Truck', 'EV'] &&
+             (!('minPrice' in data) || data.minPrice == null || (data.minPrice is int && data.minPrice >= 0 && data.minPrice <= data.maxPrice)) &&
+             data.maxPrice is int && data.maxPrice >= 1000 && data.maxPrice <= 10000000 &&
+             (!('maxMileage' in data) || data.maxMileage == null || (data.maxMileage is int && data.maxMileage >= 0 && data.maxMileage <= 2000000)) &&
+             (!('transmission' in data) || data.transmission == null || data.transmission in ['Automatic', 'Manual']) &&
+             (!('fuelType' in data) || data.fuelType == null || data.fuelType in ['Gasoline', 'Hybrid', 'Electric', 'Diesel']) &&
+             (!('drivetrain' in data) || data.drivetrain == null || data.drivetrain in ['FWD', 'RWD', 'AWD', '4WD']) &&
+             (!('minMpg' in data) || data.minMpg == null || (data.minMpg is int && data.minMpg >= 0 && data.minMpg <= 300)) &&
+             data.radiusMiles is int && data.radiusMiles >= 5 && data.radiusMiles <= 250 &&
+             data.centerLat is number && data.centerLat >= -90 && data.centerLat <= 90 &&
+             data.centerLng is number && data.centerLng >= -180 && data.centerLng <= 180 &&
+             data.alertsEnabled is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRecentSearch(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.query is string && data.query.size() >= 1 && data.query.size() <= 60 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCarListing(data) {
+      return data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             (!('sellerVerified' in data) || data.sellerVerified is bool) &&
+             (!('sellerRatingAvg' in data) || data.sellerRatingAvg == null || (data.sellerRatingAvg is number && data.sellerRatingAvg >= 1.0 && data.sellerRatingAvg <= 5.0)) &&
+             (!('sellerRatingCount' in data) || data.sellerRatingCount == null || (data.sellerRatingCount is int && data.sellerRatingCount >= 0 && data.sellerRatingCount <= 100000)) &&
+             data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
+             data.make is string && data.make.size() >= 1 && data.make.size() <= 40 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 40 &&
+             data.year is int && data.year >= 1950 && data.year <= 2030 &&
+             data.price is int && data.price >= 100 && data.price <= 10000000 &&
+             data.mileage is int && data.mileage >= 0 && data.mileage <= 2000000 &&
+             data.bodyType in ['Sedan', 'SUV', 'Coupe', 'Hatchback', 'Truck', 'EV'] &&
+             data.fuelType in ['Gasoline', 'Hybrid', 'Electric', 'Diesel'] &&
+             data.transmission in ['Automatic', 'Manual'] &&
+             (!('drivetrain' in data) || data.drivetrain == null || data.drivetrain in ['FWD', 'RWD', 'AWD', '4WD']) &&
+             (!('mpgCombined' in data) || data.mpgCombined == null || (data.mpgCombined is int && data.mpgCombined >= 1 && data.mpgCombined <= 300)) &&
+             data.condition in ['Excellent', 'Good', 'Fair'] &&
+             (!('color' in data) || data.color == null || data.color in ['Black', 'White', 'Silver', 'Gray', 'Blue', 'Red', 'Green', 'Other']) &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+             data.imageKey is string && data.imageKey.size() >= 1 && data.imageKey.size() <= 40 &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 200000)) &&
+             (!('vin' in data) || data.vin == null || (data.vin is string && data.vin.matches('^[A-HJ-NPR-Z0-9]{17}$'))) &&
+             (!('acceptedPaymentMethods' in data) ||
+              (data.acceptedPaymentMethods is list &&
+               data.acceptedPaymentMethods.size() >= 1 &&
+               data.acceptedPaymentMethods.size() <= 7 &&
+               data.acceptedPaymentMethods.hasOnly(['Cash', "Cashier's Check", 'Checking / ACH (At Bank)', 'Bank Wire', 'Certified Escrow', 'Pre-Approved Loan', 'Debit / Card']))) &&
+             (!('installmentCadences' in data) ||
+              (data.installmentCadences is list &&
+               data.installmentCadences.size() <= 3 &&
+               data.installmentCadences.hasOnly(['Weekly', 'Every 2 Weeks', 'Monthly']))) &&
+             (!('allowZeroDepositPlan' in data) || data.allowZeroDepositPlan is bool) &&
+             (!('gigWorkEligible' in data) || data.gigWorkEligible is bool) &&
+             (!('gigPlatforms' in data) ||
+              (data.gigPlatforms is list &&
+               data.gigPlatforms.size() <= 3 &&
+               data.gigPlatforms.hasOnly(['Rideshare', 'Food Delivery', 'Package Courier']))) &&
+             (!('allowRentToOwnZeroDown' in data) || data.allowRentToOwnZeroDown is bool) &&
+             (!('firstTimeMsoTitle' in data) || data.firstTimeMsoTitle is bool) &&
+             (!('titlePrepStatus' in data) || data.titlePrepStatus == null || data.titlePrepStatus in ['DRAFT', 'IN_PROGRESS', 'VERIFIED_READY']) &&
+             (!('titlePrepVerifiedCount' in data) || data.titlePrepVerifiedCount == null || (data.titlePrepVerifiedCount is int && data.titlePrepVerifiedCount >= 0 && data.titlePrepVerifiedCount <= 20)) &&
+             (!('titlePrepTotalCount' in data) || data.titlePrepTotalCount == null || (data.titlePrepTotalCount is int && data.titlePrepTotalCount >= 1 && data.titlePrepTotalCount <= 20)) &&
+             (!('titlePrepJurisdiction' in data) || data.titlePrepJurisdiction == null || (data.titlePrepJurisdiction is string && data.titlePrepJurisdiction.size() <= 120)) &&
+             data.status in ['active', 'sold'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMaintenanceCategory(cat) {
+      return cat in [
+        'Oil & Filter',
+        'Tires & Alignment',
+        'Brakes',
+        'Battery & Electrical',
+        'Fluids & Transmission',
+        'Inspection',
+        'Repair',
+        'Other'
+      ];
+    }
+
+    function isValidServiceRecord(data, listingId) {
+      return data.listingId is string && data.listingId == listingId &&
+             isValidId(data.sellerId) &&
+             isValidMaintenanceCategory(data.category) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.serviceDateEpochMs is int && data.serviceDateEpochMs >= 0 && data.serviceDateEpochMs <= 4102444800000 &&
+             data.mileageAtService is int && data.mileageAtService >= 0 && data.mileageAtService <= 2000000 &&
+             data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 60 &&
+             (!('costUsd' in data) || data.costUsd == null || (data.costUsd is int && data.costUsd >= 0 && data.costUsd <= 100000)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('receiptPhotoBase64' in data) || data.receiptPhotoBase64 == null || (data.receiptPhotoBase64 is string && data.receiptPhotoBase64.size() <= 200000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGarageVehicle(data, userId, listingId) {
+      return data.userId is string && data.userId == userId &&
+             data.listingId is string && data.listingId == listingId &&
+             data.vehicleTitle is string && data.vehicleTitle.size() >= 1 && data.vehicleTitle.size() <= 120 &&
+             data.make is string && data.make.size() >= 1 && data.make.size() <= 40 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 40 &&
+             data.year is int && data.year >= 1950 && data.year <= 2030 &&
+             data.fuelType in ['Gasoline', 'Hybrid', 'Electric', 'Diesel'] &&
+             (!('vin' in data) || data.vin == null || (data.vin is string && data.vin.size() <= 32)) &&
+             data.purchasePriceUsd is int && data.purchasePriceUsd >= 0 && data.purchasePriceUsd <= 10000000 &&
+             data.purchaseMileage is int && data.purchaseMileage >= 0 && data.purchaseMileage <= 2000000 &&
+             data.currentMileage is int && data.currentMileage >= 0 && data.currentMileage <= 2000000 &&
+             data.lastOdometerUpdateEpochMs is int && data.lastOdometerUpdateEpochMs >= 0 && data.lastOdometerUpdateEpochMs <= 4102444800000 &&
+             data.imageKey is string && data.imageKey.size() >= 1 && data.imageKey.size() <= 40 &&
+             (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 200000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMaintenanceMilestone(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidId(data.listingId) &&
+             isValidMaintenanceCategory(data.category) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.intervalMiles is int && data.intervalMiles >= 0 && data.intervalMiles <= 200000 &&
+             data.intervalMonths is int && data.intervalMonths >= 0 && data.intervalMonths <= 120 &&
+             (data.intervalMiles > 0 || data.intervalMonths > 0) &&
+             data.lastServiceMileage is int && data.lastServiceMileage >= 0 && data.lastServiceMileage <= 2000000 &&
+             (!('nextDueMileage' in data) || data.nextDueMileage == null || (data.nextDueMileage is int && data.nextDueMileage >= 0 && data.nextDueMileage <= 2500000)) &&
+             data.lastServiceEpochMs is int && data.lastServiceEpochMs >= 0 && data.lastServiceEpochMs <= 4102444800000 &&
+             (!('nextDueEpochMs' in data) || data.nextDueEpochMs == null || (data.nextDueEpochMs is int && data.nextDueEpochMs >= 0 && data.nextDueEpochMs <= 4102444800000)) &&
+             data.customReminder is bool &&
+             data.completedCount is int && data.completedCount >= 0 && data.completedCount <= 1000 &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidGarageMaintenanceLog(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             isValidId(data.listingId) &&
+             (!('milestoneId' in data) || data.milestoneId == null || (data.milestoneId is string && data.milestoneId.size() >= 1 && data.milestoneId.size() <= 128)) &&
+             isValidMaintenanceCategory(data.category) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.mileageAtService is int && data.mileageAtService >= 0 && data.mileageAtService <= 2000000 &&
+             data.serviceDateEpochMs is int && data.serviceDateEpochMs >= 0 && data.serviceDateEpochMs <= 4102444800000 &&
+             data.providerName is string && data.providerName.size() >= 1 && data.providerName.size() <= 60 &&
+             (!('costUsd' in data) || data.costUsd == null || (data.costUsd is int && data.costUsd >= 0 && data.costUsd <= 100000)) &&
+             (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('receiptPhotoBase64' in data) || data.receiptPhotoBase64 == null || (data.receiptPhotoBase64 is string && data.receiptPhotoBase64.size() <= 200000)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidStateCode(code) {
+      return code is string &&
+             code.matches('^(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)$');
+    }
+
+    function isValidSellerTitlePrep(data, userId, prepId) {
+      return data.prepId is string && data.prepId == prepId &&
+             data.sellerId is string && data.sellerId == userId &&
+             (!('listingId' in data) || data.listingId == null || isValidId(data.listingId)) &&
+             data.vehicleTitle is string && data.vehicleTitle.size() >= 1 && data.vehicleTitle.size() <= 120 &&
+             (!('vin' in data) || data.vin == null || (data.vin is string && data.vin.matches('^[A-HJ-NPR-Z0-9]{17}$'))) &&
+             (!('msoNumberHint' in data) || data.msoNumberHint == null || (data.msoNumberHint is string && data.msoNumberHint.size() <= 24)) &&
+             isValidStateCode(data.stateCode) &&
+             data.countyName is string && data.countyName.size() >= 1 && data.countyName.size() <= 80 &&
+             data.cityName is string && data.cityName.size() >= 1 && data.cityName.size() <= 80 &&
+             data.completedItemIds is list && data.completedItemIds.size() <= 20 &&
+             (!('itemNotes' in data) || (data.itemNotes is map && data.itemNotes.size() <= 20)) &&
+             data.readinessStatus in ['DRAFT', 'IN_PROGRESS', 'VERIFIED_READY'] &&
+             data.verifiedCount is int && data.verifiedCount >= 0 && data.verifiedCount <= 20 &&
+             data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 20 &&
+             data.verifiedCount <= data.totalCount &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidOutStateImportPrep(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             (!('listingId' in data) || data.listingId == null || isValidId(data.listingId)) &&
+             data.vehicleTitle is string && data.vehicleTitle.size() >= 1 && data.vehicleTitle.size() <= 120 &&
+             (!('vin' in data) || data.vin == null || (data.vin is string && data.vin.matches('^[A-HJ-NPR-Z0-9]{17}$'))) &&
+             data.transferType in ['OUT_OF_STATE', 'IMPORTED'] &&
+             data.sourceStateOrCountry is string && data.sourceStateOrCountry.size() >= 1 && data.sourceStateOrCountry.size() <= 60 &&
+             isValidStateCode(data.stateCode) &&
+             data.countyName is string && data.countyName.size() >= 1 && data.countyName.size() <= 80 &&
+             data.cityName is string && data.cityName.size() >= 1 && data.cityName.size() <= 80 &&
+             data.completedItemIds is list && data.completedItemIds.size() <= 20 &&
+             (!('verificationNote' in data) || data.verificationNote == null || (data.verificationNote is string && data.verificationNote.size() <= 400)) &&
+             data.vinInspected is bool &&
+             data.emissionsOrEpaCleared is bool &&
+             data.readinessStatus in ['DRAFT', 'IN_PROGRESS', 'VERIFIED_READY'] &&
+             data.verifiedCount is int && data.verifiedCount >= 0 && data.verifiedCount <= 20 &&
+             data.totalCount is int && data.totalCount >= 1 && data.totalCount <= 20 &&
+             data.verifiedCount <= data.totalCount &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidConversation(data) {
+      return isValidId(data.listingId) &&
+             data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 120 &&
+             data.listingPrice is int && data.listingPrice >= 0 && data.listingPrice <= 10000000 &&
+             data.listingImageKey is string && data.listingImageKey.size() >= 1 && data.listingImageKey.size() <= 40 &&
+             data.buyerId is string && data.buyerId.size() >= 1 && data.buyerId.size() <= 128 &&
+             data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 50 &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             data.buyerId != data.sellerId &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] == data.buyerId && data.participantIds[1] == data.sellerId &&
+             data.lastMessage is string && data.lastMessage.size() <= 500 &&
+             data.lastSenderId is string && data.lastSenderId.size() >= 1 && data.lastSenderId.size() <= 128 &&
+             data.lastSenderId in data.participantIds &&
+             (!('inquiryStatus' in data) || data.inquiryStatus in ['pending', 'accepted', 'declined']) &&
+             (!('declineReason' in data) || data.declineReason == null || (data.declineReason is string && data.declineReason.size() <= 300)) &&
+             (!('inquiryRespondedAt' in data) || data.inquiryRespondedAt == null || isValidTimestamp(data.inquiryRespondedAt)) &&
+             (!('sellerPhoneShared' in data) || data.sellerPhoneShared is bool) &&
+             (!('sellerSharedPhone' in data) || data.sellerSharedPhone == null || (data.sellerSharedPhone is string && data.sellerSharedPhone.size() >= 7 && data.sellerSharedPhone.size() <= 30)) &&
+             (!('sellerPhoneShared' in data) || data.sellerPhoneShared == false ||
+              (('inquiryStatus' in data) && data.inquiryStatus == 'accepted' &&
+               ('sellerSharedPhone' in data) && data.sellerSharedPhone is string && data.sellerSharedPhone.size() >= 7)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 50 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] is string && data.participantIds[1] is string &&
+             data.senderId in data.participantIds &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSellerReview(data) {
+      return isValidId(data.sellerId) &&
+             isValidId(data.listingId) &&
+             data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 120 &&
+             isValidId(data.reviewerId) &&
+             data.reviewerId != data.sellerId &&
+             data.reviewerName is string && data.reviewerName.size() >= 1 && data.reviewerName.size() <= 50 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 3 && data.comment.size() <= 500 &&
+             data.transactionOutcome in ['Purchased', 'Test Drive', 'Inspection & Chat'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSupportMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.role in ['user', 'support'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             (!('topic' in data) || data.topic == null || (data.topic is string && data.topic.size() <= 60)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidVideoCall(data) {
+      return isValidId(data.listingId) &&
+             data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 120 &&
+             data.listingPrice is int && data.listingPrice >= 0 && data.listingPrice <= 10000000 &&
+             data.callerId is string && data.callerId.size() >= 1 && data.callerId.size() <= 128 &&
+             data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 50 &&
+             data.calleeId is string && data.calleeId.size() >= 1 && data.calleeId.size() <= 128 &&
+             data.calleeName is string && data.calleeName.size() >= 1 && data.calleeName.size() <= 50 &&
+             data.callerId != data.calleeId &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] == data.callerId && data.participantIds[1] == data.calleeId &&
+             data.status in ['ringing', 'connected', 'ended', 'declined'] &&
+             (!('offerSdp' in data) || data.offerSdp == null || (data.offerSdp is string && data.offerSdp.size() <= 30000)) &&
+             (!('offerType' in data) || data.offerType == null || data.offerType == 'offer') &&
+             (!('answerSdp' in data) || data.answerSdp == null || (data.answerSdp is string && data.answerSdp.size() <= 30000)) &&
+             (!('answerType' in data) || data.answerType == null || data.answerType == 'answer') &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidIceCandidate(data) {
+      return data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128 &&
+             data.sdpMid is string && data.sdpMid.size() <= 64 &&
+             data.sdpMLineIndex is int && data.sdpMLineIndex >= 0 && data.sdpMLineIndex <= 32 &&
+             data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2000 &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] is string && data.participantIds[1] is string &&
+             data.senderId in data.participantIds &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    // 1. User Profiles (PII-isolated, owner-only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'city', 'preferredRadiusMiles',
+                         'notifyMessages', 'notifySavedSearches', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'city', 'bio',
+                         'preferredRadiusMiles', 'notifyMessages', 'notifySavedSearches',
+                         'verifiedSeller', 'verifiedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'city', 'bio',
+                         'preferredRadiusMiles', 'notifyMessages', 'notifySavedSearches',
+                         'verifiedSeller', 'verifiedAt', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // 1a. Saved Favorites Subcollection
+      match /favorites/{listingId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(listingId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'listingId', 'title', 'price', 'year', 'mileage', 'city',
+                           'latitude', 'longitude', 'imageKey', 'sellerId', 'sellerName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'listingId', 'title', 'price', 'year', 'mileage', 'city',
+                           'latitude', 'longitude', 'imageKey', 'photoBase64', 'sellerId', 'sellerName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFavorite(incoming(), listingId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         isValidFavorite(incoming(), listingId) &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'price', 'year', 'mileage', 'city',
+                           'latitude', 'longitude', 'imageKey', 'photoBase64', 'sellerName', 'updatedAt'
+                         ]);
+      }
+
+      // 1b. Browsing History Subcollection
+      match /history/{listingId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(listingId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'listingId', 'title', 'price', 'year', 'mileage', 'city',
+                           'imageKey', 'sellerId', 'sellerName', 'viewedAt', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'listingId', 'title', 'price', 'year', 'mileage', 'city',
+                           'imageKey', 'photoBase64', 'sellerId', 'sellerName', 'viewedAt', 'createdAt'
+                         ]) &&
+                         isValidHistoryItem(incoming(), listingId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         isValidHistoryItem(incoming(), listingId) &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'price', 'year', 'mileage', 'city',
+                           'imageKey', 'photoBase64', 'sellerName', 'viewedAt'
+                         ]);
+      }
+
+      // 1c. Saved Search Alert Criteria Subcollection
+      match /savedSearches/{searchId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(searchId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(searchId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'keyword', 'bodyType', 'maxPrice',
+                           'radiusMiles', 'centerLat', 'centerLng', 'alertsEnabled',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'locationLabel', 'make', 'model', 'keyword',
+                           'bodyType', 'minPrice', 'maxPrice', 'maxMileage', 'transmission',
+                           'fuelType', 'drivetrain', 'minMpg', 'radiusMiles', 'centerLat',
+                           'centerLng', 'alertsEnabled', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedSearch(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(searchId) &&
+                         request.auth.uid == userId &&
+                         isValidSavedSearch(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'locationLabel', 'make', 'model', 'keyword', 'bodyType',
+                           'minPrice', 'maxPrice', 'maxMileage', 'transmission', 'fuelType',
+                           'drivetrain', 'minMpg', 'radiusMiles', 'centerLat', 'centerLng',
+                           'alertsEnabled', 'updatedAt'
+                         ]);
+      }
+
+      // 1d. Recent Searches Subcollection
+      match /recentSearches/{searchId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(searchId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(searchId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'query', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'query', 'createdAt', 'updatedAt']) &&
+                         isValidRecentSearch(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(searchId) &&
+                         request.auth.uid == userId &&
+                         isValidRecentSearch(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['query', 'updatedAt']);
+      }
+
+      // 1e. Live Support Messages Subcollection (owner-only)
+      match /supportMessages/{messageId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(messageId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'role', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'role', 'text', 'topic', 'createdAt']) &&
+                         isValidSupportMessage(incoming());
+
+        allow update: if false;
+      }
+
+      // 1f. Buyer Garage Vehicles Subcollection (owner-only)
+      match /garageVehicles/{listingId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(listingId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'listingId', 'vehicleTitle', 'make', 'model', 'year', 'fuelType',
+                           'purchasePriceUsd', 'purchaseMileage', 'currentMileage',
+                           'lastOdometerUpdateEpochMs', 'imageKey', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'listingId', 'vehicleTitle', 'make', 'model', 'year', 'fuelType',
+                           'vin', 'purchasePriceUsd', 'purchaseMileage', 'currentMileage',
+                           'lastOdometerUpdateEpochMs', 'imageKey', 'photoBase64', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidGarageVehicle(incoming(), userId, listingId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(listingId) &&
+                         request.auth.uid == userId &&
+                         isValidGarageVehicle(incoming(), userId, listingId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'vehicleTitle', 'make', 'model', 'year', 'fuelType', 'vin',
+                           'currentMileage', 'lastOdometerUpdateEpochMs', 'photoBase64', 'updatedAt'
+                         ]);
+      }
+
+      // 1g. Buyer Upcoming Maintenance Milestones Subcollection (owner-only)
+      match /maintenanceMilestones/{milestoneId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(milestoneId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(milestoneId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'listingId', 'category', 'title', 'intervalMiles', 'intervalMonths',
+                           'lastServiceMileage', 'lastServiceEpochMs', 'customReminder', 'completedCount',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'listingId', 'category', 'title', 'intervalMiles', 'intervalMonths',
+                           'lastServiceMileage', 'nextDueMileage', 'lastServiceEpochMs', 'nextDueEpochMs',
+                           'customReminder', 'completedCount', 'notes', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidMaintenanceMilestone(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(milestoneId) &&
+                         request.auth.uid == userId &&
+                         isValidMaintenanceMilestone(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'category', 'title', 'intervalMiles', 'intervalMonths',
+                           'lastServiceMileage', 'nextDueMileage', 'lastServiceEpochMs', 'nextDueEpochMs',
+                           'completedCount', 'notes', 'updatedAt'
+                         ]);
+      }
+
+      // 1h. Buyer Post-Purchase Maintenance Logs Subcollection (owner-only)
+      match /maintenanceLogs/{logId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(logId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(logId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'listingId', 'category', 'title', 'mileageAtService',
+                           'serviceDateEpochMs', 'providerName', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'listingId', 'milestoneId', 'category', 'title',
+                           'mileageAtService', 'serviceDateEpochMs', 'providerName',
+                           'costUsd', 'notes', 'receiptPhotoBase64', 'createdAt'
+                         ]) &&
+                         isValidGarageMaintenanceLog(incoming(), userId);
+
+        allow update: if false;
+      }
+
+      // 1i. Seller First-Time MSO Title & Registration Compliance Checklists (owner-only)
+      match /sellerTitlePreps/{prepId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(prepId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(prepId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'prepId', 'sellerId', 'vehicleTitle', 'stateCode', 'countyName',
+                           'cityName', 'completedItemIds', 'readinessStatus',
+                           'verifiedCount', 'totalCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'prepId', 'sellerId', 'listingId', 'vehicleTitle', 'vin', 'msoNumberHint',
+                           'stateCode', 'countyName', 'cityName', 'completedItemIds',
+                           'itemNotes', 'readinessStatus', 'verifiedCount', 'totalCount',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSellerTitlePrep(incoming(), userId, prepId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(prepId) &&
+                         request.auth.uid == userId &&
+                         isValidSellerTitlePrep(incoming(), userId, prepId) &&
+                         incoming().prepId == existing().prepId &&
+                         incoming().sellerId == existing().sellerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'listingId', 'vehicleTitle', 'vin', 'msoNumberHint',
+                           'stateCode', 'countyName', 'cityName', 'completedItemIds',
+                           'itemNotes', 'readinessStatus', 'verifiedCount', 'totalCount', 'updatedAt'
+                         ]);
+      }
+
+      // 1j. Out-of-State & Imported Vehicle Transfer Compliance Checklists (owner-only)
+      match /outStateImportPreps/{prepId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(prepId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(prepId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'vehicleTitle', 'transferType', 'sourceStateOrCountry',
+                           'stateCode', 'countyName', 'cityName', 'completedItemIds',
+                           'vinInspected', 'emissionsOrEpaCleared', 'readinessStatus',
+                           'verifiedCount', 'totalCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'listingId', 'vehicleTitle', 'vin', 'transferType',
+                           'sourceStateOrCountry', 'stateCode', 'countyName', 'cityName',
+                           'completedItemIds', 'verificationNote', 'vinInspected',
+                           'emissionsOrEpaCleared', 'readinessStatus', 'verifiedCount',
+                           'totalCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidOutStateImportPrep(incoming(), userId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(prepId) &&
+                         request.auth.uid == userId &&
+                         isValidOutStateImportPrep(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'listingId', 'vehicleTitle', 'vin', 'transferType',
+                           'sourceStateOrCountry', 'stateCode', 'countyName', 'cityName',
+                           'completedItemIds', 'verificationNote', 'vinInspected',
+                           'emissionsOrEpaCleared', 'readinessStatus', 'verifiedCount',
+                           'totalCount', 'updatedAt'
+                         ]);
+      }
+
+      // 1k. Private Auto-Proxy Maximum Bid Ceilings (strictly owner-isolated)
+      match /auctionProxyBids/{auctionId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(auctionId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create, update: if isSignedIn() &&
+                                 isValidId(userId) &&
+                                 isValidId(auctionId) &&
+                                 request.auth.uid == userId &&
+                                 incoming().keys().hasAll([
+                                   'userId', 'auctionId', 'bidderName', 'maxBidUsd', 'enabled', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'userId', 'auctionId', 'bidderName', 'maxBidUsd', 'enabled', 'updatedAt'
+                                 ]) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().auctionId == auctionId &&
+                                 incoming().bidderName is string &&
+                                 incoming().bidderName.size() >= 1 &&
+                                 incoming().bidderName.size() <= 50 &&
+                                 incoming().maxBidUsd is int &&
+                                 incoming().maxBidUsd >= 100 &&
+                                 incoming().maxBidUsd <= 10000000 &&
+                                 incoming().enabled is bool &&
+                                 isValidTimestamp(incoming().updatedAt);
+      }
+    }
+
+    function canReadListingServiceRecords(listingId) {
+      return exists(/databases/$(database)/documents/listings/$(listingId)) &&
+             canReadExistingListingServiceRecords(
+               listingId,
+               get(/databases/$(database)/documents/listings/$(listingId)).data
+             );
+    }
+
+    function canReadExistingListingServiceRecords(listingId, listingData) {
+      return listingData.status == 'active' ||
+             listingData.sellerId == request.auth.uid ||
+             exists(/databases/$(database)/documents/conversations/$(listingId + '_' + request.auth.uid)) ||
+             exists(/databases/$(database)/documents/transitPasses/$(listingId + '_' + request.auth.uid)) ||
+             exists(/databases/$(database)/documents/saleConfirmations/$(listingId + '_' + request.auth.uid));
+    }
+
+    // 2. Car Listings (Active marketplace listings readable by signed-in users; seller owns mutations)
+    match /listings/{listingId} {
+      allow get: if isSignedIn() &&
+                    isValidId(listingId) && (
+                      resource.data.status == 'active' ||
+                      resource.data.sellerId == request.auth.uid ||
+                      exists(/databases/$(database)/documents/conversations/$(listingId + '_' + request.auth.uid)) ||
+                      exists(/databases/$(database)/documents/transitPasses/$(listingId + '_' + request.auth.uid)) ||
+                      exists(/databases/$(database)/documents/saleConfirmations/$(listingId + '_' + request.auth.uid))
+                    );
+
+      allow list: if isSignedIn() &&
+                     (resource.data.status == 'active' || resource.data.sellerId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       incoming().sellerId == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().keys().hasAll([
+                         'sellerId', 'sellerName', 'title', 'make', 'model', 'year',
+                         'price', 'mileage', 'bodyType', 'fuelType', 'transmission',
+                         'condition', 'city', 'latitude', 'longitude', 'description',
+                         'imageKey', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'sellerId', 'sellerName', 'sellerVerified', 'sellerRatingAvg', 'sellerRatingCount',
+                         'title', 'make', 'model', 'year',
+                         'price', 'mileage', 'bodyType', 'fuelType', 'transmission',
+                         'drivetrain', 'mpgCombined', 'condition', 'color', 'city',
+                         'latitude', 'longitude', 'description', 'imageKey', 'photoBase64',
+                         'vin', 'acceptedPaymentMethods', 'installmentCadences',
+                         'allowZeroDepositPlan', 'gigWorkEligible', 'gigPlatforms',
+                         'allowRentToOwnZeroDown', 'firstTimeMsoTitle', 'titlePrepStatus',
+                         'titlePrepVerifiedCount', 'titlePrepTotalCount', 'titlePrepJurisdiction',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCarListing(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       isValidCarListing(incoming()) &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Seller edits active listing details or syncs sellerVerified
+                         (existing().status == 'active' &&
+                          existing().sellerId == request.auth.uid &&
+                          incoming().status == 'active' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'sellerName', 'sellerVerified', 'sellerRatingAvg', 'sellerRatingCount',
+                            'title', 'make', 'model', 'year', 'price',
+                            'mileage', 'bodyType', 'fuelType', 'transmission',
+                            'drivetrain', 'mpgCombined', 'condition', 'color', 'city',
+                            'latitude', 'longitude', 'description', 'imageKey', 'photoBase64',
+                            'vin', 'acceptedPaymentMethods', 'installmentCadences',
+                            'allowZeroDepositPlan', 'gigWorkEligible', 'gigPlatforms',
+                            'allowRentToOwnZeroDown', 'firstTimeMsoTitle', 'titlePrepStatus',
+                            'titlePrepVerifiedCount', 'titlePrepTotalCount', 'titlePrepJurisdiction',
+                            'updatedAt'
+                          ])) ||
+                         // Action 2: Seller marks listing as sold (terminal state)
+                         (existing().status == 'active' &&
+                          existing().sellerId == request.auth.uid &&
+                          incoming().status == 'sold' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         // Action 3: Buyer completes dual-confirmed Transit Insurance Pass atomically in same batch
+                         (existing().status == 'active' &&
+                          existing().sellerId != request.auth.uid &&
+                          incoming().status == 'sold' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                          isBuyerTransitPassIssued(
+                            getAfter(/databases/$(database)/documents/transitPasses/$(listingId + '_' + request.auth.uid)).data,
+                            listingId,
+                            existing().sellerId,
+                            request.auth.uid
+                          )) ||
+                         // Action 4: Buyer completes dual-confirmed Vehicle Sale Confirmation atomically in same batch
+                         (existing().status == 'active' &&
+                          existing().sellerId != request.auth.uid &&
+                          incoming().status == 'sold' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                          isBuyerSaleConfirmationCompleted(
+                            getAfter(/databases/$(database)/documents/saleConfirmations/$(listingId + '_' + request.auth.uid)).data,
+                            listingId,
+                            existing().sellerId,
+                            request.auth.uid
+                          )) ||
+                         // Action 5: Reviewer atomically syncs denormalized rating summary in same batch as creating/updating/deleting their review
+                         (existing().sellerId != request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'sellerRatingAvg', 'sellerRatingCount', 'updatedAt'
+                          ]) && (
+                            (existsAfter(/databases/$(database)/documents/sellerReviews/$(listingId + '_' + request.auth.uid)) &&
+                             getAfter(/databases/$(database)/documents/sellerReviews/$(listingId + '_' + request.auth.uid)).data.reviewerId == request.auth.uid) ||
+                            (exists(/databases/$(database)/documents/sellerReviews/$(listingId + '_' + request.auth.uid)) &&
+                             get(/databases/$(database)/documents/sellerReviews/$(listingId + '_' + request.auth.uid)).data.reviewerId == request.auth.uid &&
+                             !existsAfter(/databases/$(database)/documents/sellerReviews/$(listingId + '_' + request.auth.uid)))
+                          ))
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       existing().sellerId == request.auth.uid;
+
+      // 2a. Seller-Attached Service & Maintenance History Records
+      match /serviceRecords/{recordId} {
+        allow get, list: if isSignedIn() &&
+                            isValidId(listingId) &&
+                            canReadListingServiceRecords(listingId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidId(recordId) &&
+                         incoming().keys().hasAll([
+                           'listingId', 'sellerId', 'category', 'title',
+                           'serviceDateEpochMs', 'mileageAtService', 'providerName',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'listingId', 'sellerId', 'category', 'title',
+                           'serviceDateEpochMs', 'mileageAtService', 'providerName',
+                           'costUsd', 'notes', 'receiptPhotoBase64', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().sellerId == request.auth.uid &&
+                         exists(/databases/$(database)/documents/listings/$(listingId)) &&
+                         get(/databases/$(database)/documents/listings/$(listingId)).data.sellerId == request.auth.uid &&
+                         isValidServiceRecord(incoming(), listingId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidId(recordId) &&
+                         existing().sellerId == request.auth.uid &&
+                         isValidServiceRecord(incoming(), listingId) &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().sellerId == existing().sellerId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'category', 'title', 'serviceDateEpochMs', 'mileageAtService',
+                           'providerName', 'costUsd', 'notes', 'receiptPhotoBase64', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidId(recordId) &&
+                         existing().sellerId == request.auth.uid;
+      }
+    }
+
+    // 3. Direct Seller Messaging Conversations (strictly participant-scoped)
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() &&
+                    isValidId(conversationId) && (
+                      (resource == null && conversationId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+                      (resource != null && request.auth.uid in resource.data.participantIds)
+                    );
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       incoming().keys().hasAll([
+                         'listingId', 'listingTitle', 'listingPrice', 'listingImageKey',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName',
+                         'participantIds', 'lastMessage', 'lastSenderId',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'listingId', 'listingTitle', 'listingPrice', 'listingImageKey',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName',
+                         'participantIds', 'lastMessage', 'lastSenderId',
+                         'inquiryStatus', 'declineReason', 'inquiryRespondedAt',
+                         'sellerPhoneShared', 'sellerSharedPhone',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidConversation(incoming()) &&
+                       incoming().buyerId == request.auth.uid &&
+                       (!('inquiryStatus' in incoming()) || incoming().inquiryStatus == 'pending') &&
+                       (!('sellerPhoneShared' in incoming()) || incoming().sellerPhoneShared == false) &&
+                       (!('sellerSharedPhone' in incoming()) || incoming().sellerSharedPhone == null) &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.sellerId == incoming().sellerId;
+
+      allow update: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       isValidConversation(incoming()) &&
+                       request.auth.uid in existing().participantIds &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().buyerId == existing().buyerId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().lastSenderId == request.auth.uid && (
+                         // Action 1: Normal chat message preview update (blocked once declined)
+                         ((!('inquiryStatus' in existing()) || existing().inquiryStatus != 'declined') &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'lastMessage', 'lastSenderId', 'updatedAt'
+                          ])) ||
+                         // Action 2: Seller accepts or declines inquiry (keeps personal phone hidden)
+                         (request.auth.uid == existing().sellerId &&
+                          incoming().inquiryStatus in ['accepted', 'declined'] &&
+                          isValidTimestamp(incoming().inquiryRespondedAt) &&
+                          (incoming().inquiryStatus == 'declined' || !('declineReason' in incoming()) || incoming().declineReason == null) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'inquiryStatus', 'declineReason', 'inquiryRespondedAt',
+                            'lastMessage', 'lastSenderId', 'updatedAt'
+                          ])) ||
+                         // Action 3: Seller optionally shares or hides contact phone only after accepting
+                         (request.auth.uid == existing().sellerId &&
+                          ('inquiryStatus' in existing()) && existing().inquiryStatus == 'accepted' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'sellerPhoneShared', 'sellerSharedPhone',
+                            'lastMessage', 'lastSenderId', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if false;
+
+      // 3a. Messages subcollection (denormalized participantIds for fast flat checks)
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidId(conversationId) &&
+                      isValidId(messageId) &&
+                      request.auth.uid in resource.data.participantIds;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.participantIds;
+
+        allow create: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll([
+                           'senderId', 'senderName', 'text', 'participantIds', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'senderId', 'senderName', 'text', 'participantIds', 'createdAt'
+                         ]) &&
+                         isValidChatMessage(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         existsAfter(/databases/$(database)/documents/conversations/$(conversationId)) &&
+                         request.auth.uid in getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds &&
+                         incoming().participantIds == getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds &&
+                         (!('inquiryStatus' in getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data) ||
+                          getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.inquiryStatus != 'declined');
+
+        allow update, delete: if false;
+      }
+    }
+
+    // 4. Seller Ratings & Reviews (publicly readable by signed-in users; author-owned mutations; no self-review)
+    match /sellerReviews/{reviewId} {
+      allow get: if isSignedIn() && isValidId(reviewId);
+      allow list: if isSignedIn() && (
+                     request.auth.uid == resource.data.reviewerId ||
+                     request.auth.uid == resource.data.sellerId ||
+                     (request.query.limit != null && request.query.limit <= 50)
+                   );
+
+      allow create: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       reviewId == (incoming().listingId + '_' + request.auth.uid) &&
+                       incoming().reviewerId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'sellerId', 'listingId', 'listingTitle', 'reviewerId',
+                         'reviewerName', 'rating', 'comment', 'transactionOutcome',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'sellerId', 'listingId', 'listingTitle', 'reviewerId',
+                         'reviewerName', 'rating', 'comment', 'transactionOutcome',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSellerReview(incoming()) &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.sellerId == incoming().sellerId;
+
+      allow update: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       isValidSellerReview(incoming()) &&
+                       existing().reviewerId == request.auth.uid &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().listingTitle == existing().listingTitle &&
+                       incoming().reviewerId == existing().reviewerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'reviewerName', 'rating', 'comment', 'transactionOutcome', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(reviewId) &&
+                       existing().reviewerId == request.auth.uid;
+    }
+
+    // 5. Real-Time WebRTC Video Calls & ICE Candidates (strictly participant-scoped)
+    match /videoCalls/{callId} {
+      allow get: if isSignedIn() &&
+                    isValidId(callId) &&
+                    request.auth.uid in resource.data.participantIds;
+
+      allow list: if isSignedIn() && (
+                     request.auth.uid in resource.data.participantIds ||
+                     request.auth.uid == resource.data.calleeId ||
+                     request.auth.uid == resource.data.callerId
+                   );
+
+      allow create: if isSignedIn() &&
+                       isValidId(callId) &&
+                       incoming().keys().hasAll([
+                         'listingId', 'listingTitle', 'listingPrice',
+                         'callerId', 'callerName', 'calleeId', 'calleeName',
+                         'participantIds', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'listingId', 'listingTitle', 'listingPrice',
+                         'callerId', 'callerName', 'calleeId', 'calleeName',
+                         'participantIds', 'status', 'offerSdp', 'offerType',
+                         'answerSdp', 'answerType', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidVideoCall(incoming()) &&
+                       incoming().callerId == request.auth.uid &&
+                       incoming().status == 'ringing' &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId));
+
+      allow update: if isSignedIn() &&
+                       isValidId(callId) &&
+                       isValidVideoCall(incoming()) &&
+                       request.auth.uid in existing().participantIds &&
+                       existing().status in ['ringing', 'connected'] &&
+                       (incoming().status != 'ringing' || existing().status == 'ringing') &&
+                       (!incoming().diff(existing()).affectedKeys().hasAny(['offerSdp', 'offerType']) ||
+                        request.auth.uid == existing().callerId) &&
+                       (!incoming().diff(existing()).affectedKeys().hasAny(['answerSdp', 'answerType']) ||
+                        request.auth.uid == existing().calleeId) &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().listingTitle == existing().listingTitle &&
+                       incoming().listingPrice == existing().listingPrice &&
+                       incoming().callerId == existing().callerId &&
+                       incoming().callerName == existing().callerName &&
+                       incoming().calleeId == existing().calleeId &&
+                       incoming().calleeName == existing().calleeName &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'status', 'offerSdp', 'offerType', 'answerSdp', 'answerType', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+
+      match /callerCandidates/{candidateId} {
+        allow get: if isSignedIn() &&
+                      isValidId(callId) &&
+                      isValidId(candidateId) &&
+                      request.auth.uid in resource.data.participantIds;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.participantIds;
+
+        allow create: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidId(candidateId) &&
+                         incoming().keys().hasAll([
+                           'senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantIds', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantIds', 'createdAt'
+                         ]) &&
+                         isValidIceCandidate(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         exists(/databases/$(database)/documents/videoCalls/$(callId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/videoCalls/$(callId)).data.participantIds &&
+                         incoming().participantIds == get(/databases/$(database)/documents/videoCalls/$(callId)).data.participantIds;
+
+        allow update, delete: if false;
+      }
+
+      match /calleeCandidates/{candidateId} {
+        allow get: if isSignedIn() &&
+                      isValidId(callId) &&
+                      isValidId(candidateId) &&
+                      request.auth.uid in resource.data.participantIds;
+
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.participantIds;
+
+        allow create: if isSignedIn() &&
+                         isValidId(callId) &&
+                         isValidId(candidateId) &&
+                         incoming().keys().hasAll([
+                           'senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantIds', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'senderId', 'sdpMid', 'sdpMLineIndex', 'candidate', 'participantIds', 'createdAt'
+                         ]) &&
+                         isValidIceCandidate(incoming()) &&
+                         incoming().senderId == request.auth.uid &&
+                         exists(/databases/$(database)/documents/videoCalls/$(callId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/videoCalls/$(callId)).data.participantIds &&
+                         incoming().participantIds == get(/databases/$(database)/documents/videoCalls/$(callId)).data.participantIds;
+
+        allow update, delete: if false;
+      }
+    }
+
+    function isValidVerifiedSellerStatus(data, sellerId) {
+      return isValidId(data.sellerId) &&
+             data.sellerId == sellerId &&
+             data.verified is bool &&
+             isValidTimestamp(data.verifiedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 6. Verified Seller Badges (non-PII public badge status; owner-only mutations)
+    match /verifiedSellers/{sellerId} {
+      allow get: if isSignedIn() && isValidId(sellerId);
+      allow list: if isSignedIn() && resource.data.verified == true;
+
+      allow create: if isSignedIn() &&
+                       isValidId(sellerId) &&
+                       sellerId == request.auth.uid &&
+                       incoming().keys().hasAll(['sellerId', 'verified', 'verifiedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['sellerId', 'verified', 'verifiedAt', 'updatedAt']) &&
+                       isValidVerifiedSellerStatus(incoming(), sellerId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(sellerId) &&
+                       sellerId == request.auth.uid &&
+                       isValidVerifiedSellerStatus(incoming(), sellerId) &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verifiedAt', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(sellerId) &&
+                       sellerId == request.auth.uid;
+    }
+
+    function isValidTransitPass(data) {
+      return isValidId(data.listingId) &&
+             data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 120 &&
+             data.listingPrice is int && data.listingPrice >= 100 && data.listingPrice <= 10000000 &&
+             data.listingYear is int && data.listingYear >= 1950 && data.listingYear <= 2030 &&
+             (!('listingVin' in data) || data.listingVin == null || (data.listingVin is string && data.listingVin.size() <= 32)) &&
+             isValidId(data.buyerId) &&
+             data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 50 &&
+             isValidId(data.sellerId) &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             data.buyerId != data.sellerId &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] == data.buyerId && data.participantIds[1] == data.sellerId &&
+             data.durationKey in ['24H', '3D', '7D'] &&
+             data.coverageTier in ['BASIC', 'FULL'] &&
+             data.estimatedPremiumUsd is int && data.estimatedPremiumUsd >= 10 && data.estimatedPremiumUsd <= 5000 &&
+             data.deductibleUsd is int && data.deductibleUsd in [0, 500] &&
+             data.liabilityLimitLabel is string && data.liabilityLimitLabel.size() >= 3 && data.liabilityLimitLabel.size() <= 100 &&
+             data.deliveryMethod in ['IN_PERSON', 'CARRIER_TRANSPORT'] &&
+             data.handoffCity is string && data.handoffCity.size() >= 1 && data.handoffCity.size() <= 80 &&
+             (!('handoffNotes' in data) || data.handoffNotes == null || (data.handoffNotes is string && data.handoffNotes.size() <= 300)) &&
+             data.status in ['pending_seller', 'pending_buyer', 'issued', 'cancelled'] &&
+             data.buyerConfirmed is bool &&
+             data.sellerConfirmed is bool &&
+             (!('certificateCode' in data) || data.certificateCode == null || (data.certificateCode is string && data.certificateCode.size() >= 6 && data.certificateCode.size() <= 40)) &&
+             (!('issuedAt' in data) || data.issuedAt == null || isValidTimestamp(data.issuedAt)) &&
+             (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+             (data.status != 'issued' || (
+               data.buyerConfirmed == true &&
+               data.sellerConfirmed == true &&
+               data.certificateCode is string && data.certificateCode.size() >= 6 &&
+               isValidTimestamp(data.issuedAt) &&
+               data.expiresAt is timestamp
+             )) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 7. Temporary Transit Insurance & Delivery Passes (participant-scoped, dual-confirmed)
+    match /transitPasses/{passId} {
+      allow get: if isSignedIn() &&
+                    isValidId(passId) && (
+                      (resource == null && passId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+                      (resource != null && request.auth.uid in resource.data.participantIds)
+                    );
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(passId) &&
+                       passId == (incoming().listingId + '_' + incoming().buyerId) &&
+                       incoming().keys().hasAll([
+                         'listingId', 'listingTitle', 'listingPrice', 'listingYear',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'durationKey', 'coverageTier', 'estimatedPremiumUsd', 'deductibleUsd',
+                         'liabilityLimitLabel', 'deliveryMethod', 'handoffCity',
+                         'status', 'buyerConfirmed', 'sellerConfirmed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'listingId', 'listingTitle', 'listingPrice', 'listingYear', 'listingVin',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'durationKey', 'coverageTier', 'estimatedPremiumUsd', 'deductibleUsd',
+                         'liabilityLimitLabel', 'deliveryMethod', 'handoffCity', 'handoffNotes',
+                         'status', 'buyerConfirmed', 'sellerConfirmed',
+                         'certificateCode', 'issuedAt', 'expiresAt',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTransitPass(incoming()) &&
+                       request.auth.uid in incoming().participantIds &&
+                       (
+                         (request.auth.uid == incoming().buyerId &&
+                          incoming().status == 'pending_seller' &&
+                          incoming().buyerConfirmed == true &&
+                          incoming().sellerConfirmed == false) ||
+                         (request.auth.uid == incoming().sellerId &&
+                          incoming().status == 'pending_buyer' &&
+                          incoming().sellerConfirmed == true &&
+                          incoming().buyerConfirmed == false)
+                       ) &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.sellerId == incoming().sellerId &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.status == 'active';
+
+      allow update: if isSignedIn() &&
+                       isValidId(passId) &&
+                       isValidTransitPass(incoming()) &&
+                       request.auth.uid in existing().participantIds &&
+                       existing().status != 'issued' &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().buyerId == existing().buyerId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Counterparty confirms existing proposal -> issued + listing sold atomically
+                         (incoming().status == 'issued' &&
+                          existing().status in ['pending_seller', 'pending_buyer'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'buyerConfirmed', 'sellerConfirmed',
+                            'certificateCode', 'issuedAt', 'expiresAt', 'updatedAt'
+                          ]) &&
+                          (
+                            (existing().status == 'pending_seller' &&
+                             existing().buyerConfirmed == true &&
+                             existing().sellerConfirmed == false &&
+                             request.auth.uid == existing().sellerId &&
+                             incoming().buyerConfirmed == true &&
+                             incoming().sellerConfirmed == true) ||
+                            (existing().status == 'pending_buyer' &&
+                             existing().sellerConfirmed == true &&
+                             existing().buyerConfirmed == false &&
+                             request.auth.uid == existing().buyerId &&
+                             incoming().sellerConfirmed == true &&
+                             incoming().buyerConfirmed == true)
+                          ) &&
+                          getAfter(/databases/$(database)/documents/listings/$(existing().listingId)).data.status == 'sold') ||
+                         // Action 2: Participant proposes or revises coverage/delivery terms
+                         (existing().status in ['pending_seller', 'pending_buyer', 'cancelled'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'durationKey', 'coverageTier', 'estimatedPremiumUsd', 'deductibleUsd',
+                            'liabilityLimitLabel', 'deliveryMethod', 'handoffCity', 'handoffNotes',
+                            'status', 'buyerConfirmed', 'sellerConfirmed',
+                            'certificateCode', 'issuedAt', 'expiresAt', 'updatedAt'
+                          ]) &&
+                          (
+                            (request.auth.uid == existing().buyerId &&
+                             incoming().status == 'pending_seller' &&
+                             incoming().buyerConfirmed == true &&
+                             incoming().sellerConfirmed == false) ||
+                            (request.auth.uid == existing().sellerId &&
+                             incoming().status == 'pending_buyer' &&
+                             incoming().sellerConfirmed == true &&
+                             incoming().buyerConfirmed == false)
+                          )) ||
+                         // Action 3: Participant cancels a pending proposal
+                         (existing().status in ['pending_seller', 'pending_buyer'] &&
+                          incoming().status == 'cancelled' &&
+                          incoming().buyerConfirmed == false &&
+                          incoming().sellerConfirmed == false &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'buyerConfirmed', 'sellerConfirmed', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if false;
+    }
+
+    function isBuyerTransitPassIssued(passData, listingId, sellerId, buyerId) {
+      return passData.status == 'issued' &&
+             passData.listingId == listingId &&
+             passData.sellerId == sellerId &&
+             passData.buyerId == buyerId &&
+             passData.buyerConfirmed == true &&
+             passData.sellerConfirmed == true;
+    }
+
+    function isBuyerSaleConfirmationCompleted(saleData, listingId, sellerId, buyerId) {
+      return saleData.status == 'completed' &&
+             saleData.listingId == listingId &&
+             saleData.sellerId == sellerId &&
+             saleData.buyerId == buyerId &&
+             saleData.buyerConfirmed == true &&
+             saleData.sellerConfirmed == true;
+    }
+
+    function isValidSaleConfirmation(data) {
+      return isValidId(data.listingId) &&
+             data.listingTitle is string && data.listingTitle.size() >= 1 && data.listingTitle.size() <= 120 &&
+             data.listingMake is string && data.listingMake.size() >= 1 && data.listingMake.size() <= 40 &&
+             data.listingModel is string && data.listingModel.size() >= 1 && data.listingModel.size() <= 40 &&
+             data.listingYear is int && data.listingYear >= 1950 && data.listingYear <= 2030 &&
+             data.listingMileage is int && data.listingMileage >= 0 && data.listingMileage <= 2000000 &&
+             (!('listingVin' in data) || data.listingVin == null || (data.listingVin is string && data.listingVin.size() <= 32)) &&
+             data.agreedPriceUsd is int && data.agreedPriceUsd >= 100 && data.agreedPriceUsd <= 10000000 &&
+             data.paymentMethod in ['Cash', "Cashier's Check", 'Checking / ACH (At Bank)', 'Bank Wire', 'Certified Escrow', 'Pre-Approved Loan', 'Debit / Card'] &&
+             data.buyerId is string && data.buyerId.size() >= 1 && data.buyerId.size() <= 128 &&
+             data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 50 &&
+             data.sellerId is string && data.sellerId.size() >= 1 && data.sellerId.size() <= 128 &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             data.buyerId != data.sellerId &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] == data.buyerId && data.participantIds[1] == data.sellerId &&
+             data.status in ['pending_seller', 'pending_buyer', 'completed', 'cancelled'] &&
+             data.buyerConfirmed is bool &&
+             data.sellerConfirmed is bool &&
+             (!('certificateCode' in data) || data.certificateCode == null || (data.certificateCode is string && data.certificateCode.size() >= 6 && data.certificateCode.size() <= 40)) &&
+             (!('buyerConfirmedAt' in data) || data.buyerConfirmedAt == null || data.buyerConfirmedAt is timestamp) &&
+             (!('sellerConfirmedAt' in data) || data.sellerConfirmedAt == null || data.sellerConfirmedAt is timestamp) &&
+             (!('finalizedAt' in data) || data.finalizedAt == null || data.finalizedAt is timestamp) &&
+             (data.status != 'completed' || (
+               data.buyerConfirmed == true &&
+               data.sellerConfirmed == true &&
+               data.certificateCode is string && data.certificateCode.size() >= 6 &&
+               data.buyerConfirmedAt is timestamp &&
+               data.sellerConfirmedAt is timestamp &&
+               data.finalizedAt is timestamp
+             )) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 8. Dual-Party Vehicle Sale Confirmations & Digital Sale Certificates (participant-scoped)
+    match /saleConfirmations/{saleId} {
+      allow get: if isSignedIn() &&
+                    isValidId(saleId) && (
+                      (resource == null && saleId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+                      (resource != null && request.auth.uid in resource.data.participantIds)
+                    );
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(saleId) &&
+                       saleId == (incoming().listingId + '_' + incoming().buyerId) &&
+                       incoming().keys().hasAll([
+                         'listingId', 'listingTitle', 'listingMake', 'listingModel',
+                         'listingYear', 'listingMileage', 'agreedPriceUsd', 'paymentMethod',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'status', 'buyerConfirmed', 'sellerConfirmed',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'listingId', 'listingTitle', 'listingMake', 'listingModel',
+                         'listingYear', 'listingMileage', 'listingVin',
+                         'agreedPriceUsd', 'paymentMethod',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'status', 'buyerConfirmed', 'sellerConfirmed',
+                         'certificateCode', 'buyerConfirmedAt', 'sellerConfirmedAt', 'finalizedAt',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSaleConfirmation(incoming()) &&
+                       request.auth.uid in incoming().participantIds &&
+                       (
+                         (request.auth.uid == incoming().buyerId &&
+                          incoming().status == 'pending_seller' &&
+                          incoming().buyerConfirmed == true &&
+                          incoming().sellerConfirmed == false &&
+                          incoming().buyerConfirmedAt is timestamp &&
+                          (!('sellerConfirmedAt' in incoming()) || incoming().sellerConfirmedAt == null)) ||
+                         (request.auth.uid == incoming().sellerId &&
+                          incoming().status == 'pending_buyer' &&
+                          incoming().sellerConfirmed == true &&
+                          incoming().buyerConfirmed == false &&
+                          incoming().sellerConfirmedAt is timestamp &&
+                          (!('buyerConfirmedAt' in incoming()) || incoming().buyerConfirmedAt == null))
+                       ) &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.sellerId == incoming().sellerId &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.status == 'active';
+
+      allow update: if isSignedIn() &&
+                       isValidId(saleId) &&
+                       isValidSaleConfirmation(incoming()) &&
+                       request.auth.uid in existing().participantIds &&
+                       existing().status != 'completed' &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().buyerId == existing().buyerId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Counterparty confirms -> completed + Digital Certificate + listing sold atomically
+                         (incoming().status == 'completed' &&
+                          existing().status in ['pending_seller', 'pending_buyer'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'buyerConfirmed', 'sellerConfirmed',
+                            'certificateCode', 'buyerConfirmedAt', 'sellerConfirmedAt', 'finalizedAt', 'updatedAt'
+                          ]) &&
+                          (
+                            (existing().status == 'pending_seller' &&
+                             existing().buyerConfirmed == true &&
+                             existing().sellerConfirmed == false &&
+                             request.auth.uid == existing().sellerId &&
+                             incoming().buyerConfirmedAt == existing().buyerConfirmedAt) ||
+                            (existing().status == 'pending_buyer' &&
+                             existing().sellerConfirmed == true &&
+                             existing().buyerConfirmed == false &&
+                             request.auth.uid == existing().buyerId &&
+                             incoming().sellerConfirmedAt == existing().sellerConfirmedAt)
+                          ) &&
+                          getAfter(/databases/$(database)/documents/listings/$(existing().listingId)).data.status == 'sold') ||
+                         // Action 2: Participant updates sale price/method or re-confirms from cancelled
+                         (existing().status in ['pending_seller', 'pending_buyer', 'cancelled'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'agreedPriceUsd', 'paymentMethod', 'status', 'buyerConfirmed', 'sellerConfirmed',
+                            'certificateCode', 'buyerConfirmedAt', 'sellerConfirmedAt', 'finalizedAt', 'updatedAt'
+                          ]) &&
+                          (
+                            (request.auth.uid == existing().buyerId &&
+                             incoming().status == 'pending_seller' &&
+                             incoming().buyerConfirmed == true &&
+                             incoming().sellerConfirmed == false &&
+                             incoming().buyerConfirmedAt is timestamp) ||
+                            (request.auth.uid == existing().sellerId &&
+                             incoming().status == 'pending_buyer' &&
+                             incoming().sellerConfirmed == true &&
+                             incoming().buyerConfirmed == false &&
+                             incoming().sellerConfirmedAt is timestamp)
+                          )) ||
+                         // Action 3: Participant withdraws pending confirmation
+                         (existing().status in ['pending_seller', 'pending_buyer'] &&
+                          incoming().status == 'cancelled' &&
+                          incoming().buyerConfirmed == false &&
+                          incoming().sellerConfirmed == false &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'buyerConfirmed', 'sellerConfirmed',
+                            'certificateCode', 'buyerConfirmedAt', 'sellerConfirmedAt', 'finalizedAt', 'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if false;
+    }
+
+    function isValidClosingRoomBase(data, roomId) {
+      return isValidId(data.roomId) &&
+             data.roomId == roomId &&
+             data.roomCode is string && data.roomCode.size() <= 40 &&
+             isValidId(data.creatorId) &&
+             data.buyerId is string && data.buyerId.size() <= 128 &&
+             data.sellerId is string && data.sellerId.size() <= 128 &&
+             data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 2 &&
+             data.creatorId in data.participantIds &&
+             isValidStateCode(data.originStateCode) &&
+             isValidStateCode(data.destinationStateCode) &&
+             data.vehicleTitle is string && data.vehicleTitle.size() <= 140 &&
+             data.vin is string && data.vin.size() <= 32 &&
+             data.odometerMiles is int && data.odometerMiles >= 0 &&
+             data.odometerBrand in ['ACTUAL', 'EXCEEDS_LIMITS', 'NOT_ACTUAL', 'EXEMPT'] &&
+             data.salePriceUsd is int && data.salePriceUsd >= 0 &&
+             data.hasLienholder is bool &&
+             data.paymentMethodName in ['CASH', 'CASHIERS_CHECK', 'WIRE', 'ESCROW', 'LENDER'];
+    }
+
+    function isValidClosingRoomSignaturesAndNotary(data) {
+      return data.completedPaymentIds is list && data.completedPaymentIds.size() <= 20 &&
+             data.completedSignatureIds is list && data.completedSignatureIds.size() <= 20 &&
+             data.coSignerRequired is bool &&
+             data.coSignerRoleName in ['CO_BUYER', 'GUARANTOR', 'CO_OWNER', 'PARENT_CUSTODIAN'] &&
+             data.coSignerStatusName in ['NOT_REQUIRED', 'PENDING_INVITE', 'SENT', 'SIGNED_APPROVED'] &&
+             data.notaryModeName in ['NOT_REQUIRED', 'MANDATORY_NOTARY', 'NOTARY_OR_TWO_WITNESSES'] &&
+             data.completedChecklistIds is list && data.completedChecklistIds.size() <= 30;
+    }
+
+    function isValidClosingRoomPayLaterAndProgress(data) {
+      return (!('payLaterEnabled' in data) || data.payLaterEnabled is bool) &&
+             (!('payLaterFinancedAmountUsd' in data) || (data.payLaterFinancedAmountUsd is int && data.payLaterFinancedAmountUsd >= 0 && data.payLaterFinancedAmountUsd <= data.salePriceUsd)) &&
+             (!('payLaterTermMonths' in data) || (data.payLaterTermMonths is int && data.payLaterTermMonths >= 1 && data.payLaterTermMonths <= 84)) &&
+             (!('payLaterCadence' in data) || data.payLaterCadence in ['Monthly', 'Every 2 Weeks', 'Weekly']) &&
+             (!('payLaterNoteAgreementCode' in data) || data.payLaterNoteAgreementCode == null || (data.payLaterNoteAgreementCode is string && data.payLaterNoteAgreementCode.size() <= 60)) &&
+             data.completionPercent is int && data.completionPercent >= 0 && data.completionPercent <= 100 &&
+             data.remainingSignatures is int && data.remainingSignatures >= 0 &&
+             data.roomStatus in ['ACTIVE', 'READY_TO_CLOSE', 'COMPLETED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidClosingRoom(data, roomId) {
+      return isValidClosingRoomBase(data, roomId) &&
+             isValidClosingRoomSignaturesAndNotary(data) &&
+             isValidClosingRoomPayLaterAndProgress(data);
+    }
+
+    // 9. Persistent Live-Synced Title Closing Rooms (participant-scoped across buyer & seller)
+    match /closingRooms/{roomId} {
+      allow get: if isSignedIn() &&
+                    isValidId(roomId) &&
+                    resource != null &&
+                    request.auth.uid in resource.data.participantIds;
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       incoming().creatorId == request.auth.uid &&
+                       request.auth.uid in incoming().participantIds &&
+                       incoming().keys().hasOnly([
+                         'roomId', 'roomCode', 'creatorId', 'buyerId', 'sellerId', 'participantIds',
+                         'listingId', 'originStateCode', 'destinationStateCode', 'vehicleTitle', 'vin',
+                         'odometerMiles', 'odometerBrand', 'salePriceUsd', 'buyerName', 'sellerName',
+                         'hasLienholder', 'lienPayoffUsd', 'paymentMethodName',
+                         'completedPaymentIds', 'paymentTimestamps',
+                         'completedSignatureIds', 'signatureTimestamps',
+                         'coSignerRequired', 'coSignerRoleName', 'coSignerName', 'coSignerContact',
+                         'coSignerStatusName', 'coSignerTypedSig', 'coSignerApprovalCode', 'coSignerApprovedAt',
+                         'notaryModeName', 'notaryName', 'commissionExpiry',
+                         'witness1Name', 'witness2Name', 'confirmedNotPreSigned',
+                         'completedChecklistIds', 'quizAnswers', 'attachedDocSummaries',
+                         'payLaterEnabled', 'payLaterDownPaymentUsd', 'payLaterFinancedAmountUsd',
+                         'payLaterTermMonths', 'payLaterCadence', 'payLaterInstallmentAmountUsd',
+                         'payLaterTotalInstallments', 'payLaterCureGraceDays', 'payLaterNoteAgreementCode',
+                         'completionPercent', 'remainingSignatures', 'estimatedMinutesRemaining',
+                         'billOfSaleGeneratedAt', 'roomStatus', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidClosingRoom(incoming(), roomId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       request.auth.uid in existing().participantIds &&
+                       incoming().diff(existing()).addedKeys().hasOnly([
+                         'listingId', 'coSignerApprovalCode', 'coSignerApprovedAt', 'billOfSaleGeneratedAt',
+                         'payLaterNoteAgreementCode'
+                       ]) &&
+                       isValidClosingRoom(incoming(), roomId) &&
+                       incoming().roomId == existing().roomId &&
+                       incoming().creatorId == existing().creatorId &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         request.auth.uid == existing().creatorId ||
+                         (
+                           incoming().buyerId == existing().buyerId &&
+                           incoming().sellerId == existing().sellerId &&
+                           incoming().participantIds == existing().participantIds
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(roomId) &&
+                       resource.data.creatorId == request.auth.uid;
+    }
+
+    function isValidAuctionBase(data, auctionId) {
+      return isValidId(data.auctionId) &&
+             data.auctionId == auctionId &&
+             data.listingId is string && data.listingId.size() <= 128 &&
+             isValidId(data.sellerId) &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             data.sellerVerified is bool &&
+             data.vehicleTitle is string && data.vehicleTitle.size() >= 1 && data.vehicleTitle.size() <= 120 &&
+             data.vehicleYear is int && data.vehicleYear >= 1950 && data.vehicleYear <= 2030 &&
+             data.vehicleImageKey is string && data.vehicleImageKey.size() >= 1 && data.vehicleImageKey.size() <= 40 &&
+             data.vehiclePrice is int && data.vehiclePrice >= 0 && data.vehiclePrice <= 10000000 &&
+             data.vehicleMileage is int && data.vehicleMileage >= 0 && data.vehicleMileage <= 2000000 &&
+             data.vehicleCity is string && data.vehicleCity.size() >= 1 && data.vehicleCity.size() <= 80 &&
+             data.startingBidUsd is int && data.startingBidUsd >= 100 && data.startingBidUsd <= 10000000 &&
+             (!('reservePriceUsd' in data) || data.reservePriceUsd == null || (data.reservePriceUsd is int && data.reservePriceUsd >= 100 && data.reservePriceUsd <= 10000000)) &&
+             data.currentHighBidUsd is int && data.currentHighBidUsd >= data.startingBidUsd && data.currentHighBidUsd <= 10000000 &&
+             data.totalBidsCount is int && data.totalBidsCount >= 0 &&
+             data.auctionType in ['ONLINE_LIVE', 'IN_PERSON_MEETUP'] &&
+             data.status in ['UPCOMING', 'LIVE', 'ENDED', 'ACCEPTED_TO_CLOSING'] &&
+             data.startTimeMillis is int &&
+             data.endTimeMillis is int &&
+             data.antiSnipingWindowSeconds is int && data.antiSnipingWindowSeconds >= 30 && data.antiSnipingWindowSeconds <= 600 &&
+             data.bidIncrementUsd is int && data.bidIncrementUsd >= 50 && data.bidIncrementUsd <= 50000 &&
+             data.attendees is list && data.attendees.size() <= 60 &&
+             data.bids is list && data.bids.size() <= 40 &&
+             data.note is string && data.note.size() <= 500 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 10. Live Vehicle Auctions & Direct Closing Room Handoff
+    match /auctions/{auctionId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(auctionId) &&
+                       incoming().keys().hasAll([
+                         'auctionId', 'listingId', 'sellerId', 'sellerName', 'sellerVerified',
+                         'vehicleTitle', 'vehicleYear', 'vehicleImageKey', 'vehiclePrice',
+                         'vehicleMileage', 'vehicleCity', 'startingBidUsd', 'currentHighBidUsd',
+                         'totalBidsCount', 'auctionType', 'status', 'startTimeMillis',
+                         'endTimeMillis', 'antiSnipingWindowSeconds', 'bidIncrementUsd',
+                         'attendees', 'bids', 'note', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'auctionId', 'listingId', 'sellerId', 'sellerName', 'sellerVerified',
+                         'vehicleTitle', 'vehicleYear', 'vehicleImageKey', 'vehiclePrice',
+                         'vehicleMileage', 'vehicleCity', 'startingBidUsd', 'reservePriceUsd',
+                         'currentHighBidUsd', 'highBidderId', 'highBidderName', 'totalBidsCount',
+                         'auctionType', 'status', 'startTimeMillis', 'endTimeMillis',
+                         'antiSnipingWindowSeconds', 'bidIncrementUsd',
+                         'venueName', 'venueAddress', 'eventDateLabel',
+                         'attendees', 'bids', 'note',
+                         'closingRoomId', 'acceptedBidUsd', 'acceptedAtMillis',
+                         'winningBuyerId', 'winningBuyerName',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAuctionBase(incoming(), auctionId) &&
+                       incoming().sellerId == request.auth.uid &&
+                       incoming().status == 'LIVE' &&
+                       incoming().totalBidsCount == 0 &&
+                       incoming().currentHighBidUsd == incoming().startingBidUsd &&
+                       (!('highBidderId' in incoming()) || incoming().highBidderId == null) &&
+                       (!('closingRoomId' in incoming()) || incoming().closingRoomId == null);
+
+      allow update: if isSignedIn() &&
+                       isValidId(auctionId) &&
+                       isValidAuctionBase(incoming(), auctionId) &&
+                       incoming().auctionId == existing().auctionId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().startingBidUsd == existing().startingBidUsd &&
+                       incoming().auctionType == existing().auctionType &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Live manual or auto-proxy bid from a non-seller buyer
+                         (existing().status == 'LIVE' &&
+                          request.auth.uid != existing().sellerId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'currentHighBidUsd', 'highBidderId', 'highBidderName',
+                            'totalBidsCount', 'endTimeMillis', 'bids', 'updatedAt'
+                          ]) &&
+                          incoming().highBidderId == request.auth.uid &&
+                          incoming().highBidderName is string &&
+                          incoming().highBidderName.size() >= 1 &&
+                          incoming().highBidderName.size() <= 50 &&
+                          incoming().totalBidsCount == existing().totalBidsCount + 1 &&
+                          incoming().endTimeMillis >= existing().endTimeMillis &&
+                          (
+                            (existing().totalBidsCount == 0 && incoming().currentHighBidUsd >= existing().startingBidUsd) ||
+                            incoming().currentHighBidUsd >= existing().currentHighBidUsd + existing().bidIncrementUsd
+                          )) ||
+                         // Action 2: Meetup attendee RSVP check-in
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['attendees', 'updatedAt']) &&
+                          incoming().attendees.size() >= existing().attendees.size()) ||
+                         // Action 3: Seller or winning buyer accepts high bid and links a live Closing Room
+                         ((!('closingRoomId' in existing()) || existing().closingRoomId == null) &&
+                          ('highBidderId' in existing()) && existing().highBidderId is string &&
+                          existing().highBidderId.size() >= 1 &&
+                          (request.auth.uid == existing().sellerId || request.auth.uid == existing().highBidderId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'closingRoomId', 'acceptedBidUsd', 'acceptedAtMillis',
+                            'winningBuyerId', 'winningBuyerName', 'updatedAt'
+                          ]) &&
+                          incoming().status == 'ACCEPTED_TO_CLOSING' &&
+                          isValidId(incoming().closingRoomId) &&
+                          incoming().acceptedBidUsd == existing().currentHighBidUsd &&
+                          incoming().acceptedAtMillis is int && incoming().acceptedAtMillis > 0 &&
+                          incoming().winningBuyerId == existing().highBidderId &&
+                          incoming().winningBuyerName is string &&
+                          incoming().winningBuyerName.size() >= 1 &&
+                          incoming().winningBuyerName.size() <= 50)
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(auctionId) &&
+                       resource.data.sellerId == request.auth.uid &&
+                       resource.data.totalBidsCount == 0;
+    }
+  }
+}

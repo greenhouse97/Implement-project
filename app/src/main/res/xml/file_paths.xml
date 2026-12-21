@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="camera_photos"
+        path="camera_photos/" />
+    <cache-path
+        name="certificates"
+        path="certificates/" />
+    <cache-path
+        name="schedules"
+        path="schedules/" />
+    <cache-path
+        name="dmv_packets"
+        path="dmv_packets/" />
+</paths>

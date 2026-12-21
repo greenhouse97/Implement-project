@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="emerald_primary">#FF059669</color>
+    <color name="emerald_dark">#FF047857</color>
+    <color name="slate_deep">#FF121E2E</color>
+    <color name="window_background_light">#FFF8FAFC</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

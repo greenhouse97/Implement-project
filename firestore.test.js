@@ -1,0 +1,2591 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_seller_123";
+const BOB_UID = "bob_buyer_456";
+const CAROL_UID = "carol_outsider_789";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastDate(msAgo = 5000) {
+  return new Date(Date.now() - msAgo);
+}
+
+function validListingPayload(sellerId = ALICE_UID, overrides = {}) {
+  const ts = pastDate(5000);
+  return {
+    sellerId,
+    sellerName: "Alice M.",
+    title: "2023 Hyundai Ioniq 5 SEL AWD",
+    make: "Hyundai",
+    model: "Ioniq 5",
+    year: 2023,
+    price: 32900,
+    mileage: 14200,
+    bodyType: "SUV",
+    fuelType: "Electric",
+    transmission: "Automatic",
+    drivetrain: "AWD",
+    mpgCombined: 110,
+    condition: "Excellent",
+    color: "Blue",
+    city: "San Francisco, CA",
+    latitude: 37.7749,
+    longitude: -122.4194,
+    description: "Single owner, garage kept, clean title, fast charging cable included.",
+    imageKey: "suv",
+    vin: "KM8KRDAF5PU123456",
+    acceptedPaymentMethods: ["Cash", "Cashier's Check", "Checking / ACH (At Bank)", "Bank Wire"],
+    installmentCadences: ["Weekly", "Every 2 Weeks", "Monthly"],
+    allowZeroDepositPlan: true,
+    status: "active",
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users are denied across all collections", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("listings").where("status", "==", "active").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("conversations").where("participantIds", "array-contains", ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("listings").doc("car_1").set(validListingPayload())
+  );
+});
+
+test("User profile enforces PII isolation, valid schema, and immutable fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Mercer",
+      email: "alice@example.com",
+      city: "San Francisco, CA",
+      bio: "EV enthusiast & commuter",
+      preferredRadiusMiles: 25,
+      notifyMessages: true,
+      notifySavedSearches: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Partial update allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      city: "Oakland, CA",
+      preferredRadiusMiles: 50,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Reject ghost field / immutable createdAt change
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      createdAt: pastDate(500),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Bob cannot read or write Alice's private profile
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ city: "Hijacked" }));
+});
+
+test("Favorites, browsing history, and saved searches enforce owner-only isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(8000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("favorites").doc("car_1").set({
+      listingId: "car_1",
+      title: "2023 Hyundai Ioniq 5",
+      price: 32900,
+      year: 2023,
+      mileage: 14200,
+      city: "San Francisco, CA",
+      latitude: 37.7749,
+      longitude: -122.4194,
+      imageKey: "suv",
+      sellerId: BOB_UID,
+      sellerName: "Bob S.",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("favorites").get()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("history").doc("car_1").set({
+      listingId: "car_1",
+      title: "2023 Hyundai Ioniq 5",
+      price: 32900,
+      year: 2023,
+      mileage: 14200,
+      city: "San Francisco, CA",
+      imageKey: "suv",
+      sellerId: BOB_UID,
+      sellerName: "Bob S.",
+      viewedAt: ts,
+      createdAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("history").doc("car_1").update({
+      viewedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("savedSearches").doc("search_1").set({
+      userId: ALICE_UID,
+      label: "EV SUVs under $35k (25 mi)",
+      locationLabel: "San Francisco, CA",
+      make: "Hyundai",
+      model: "Ioniq 5",
+      keyword: "Ioniq",
+      bodyType: "SUV",
+      minPrice: 10000,
+      maxPrice: 35000,
+      maxMileage: 60000,
+      transmission: "Automatic",
+      fuelType: "Electric",
+      drivetrain: "AWD",
+      minMpg: 90,
+      radiusMiles: 25,
+      centerLat: 37.7749,
+      centerLng: -122.4194,
+      alertsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("savedSearches").doc("search_bad_drivetrain").set({
+      userId: ALICE_UID,
+      label: "Bad drivetrain",
+      keyword: "",
+      bodyType: "All",
+      maxPrice: 35000,
+      drivetrain: "6WD",
+      radiusMiles: 25,
+      centerLat: 37.7749,
+      centerLng: -122.4194,
+      alertsEnabled: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recentSearches").doc("civic").set({
+      userId: ALICE_UID,
+      query: "Civic",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recentSearches").doc("civic").update({
+      query: "Civic",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recentSearches").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recentSearches").doc("empty_q").set({
+      userId: ALICE_UID,
+      query: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob cannot access Alice's favorites, history, saved searches, or recent searches
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("favorites").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("history").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("savedSearches").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("recentSearches").get());
+});
+
+test("Car listings validate seller ownership, queries, partial updates, and sold lock", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Valid create
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_101").set(validListingPayload(ALICE_UID))
+  );
+
+  // Reject spoofed sellerId, extra id key, or future timestamp
+  await assertFails(
+    bobDb.collection("listings").doc("car_spoof").set(validListingPayload(ALICE_UID))
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_extra").set(validListingPayload(ALICE_UID, { id: "car_extra" }))
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_future").set(
+      validListingPayload(ALICE_UID, { createdAt: new Date(Date.now() + 60000) })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_pay").set(
+      validListingPayload(ALICE_UID, { acceptedPaymentMethods: ["Crypto"] })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_empty_pay").set(
+      validListingPayload(ALICE_UID, { acceptedPaymentMethods: [] })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_cadence").set(
+      validListingPayload(ALICE_UID, { installmentCadences: ["Hourly"] })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_zero_dep").set(
+      validListingPayload(ALICE_UID, { allowZeroDepositPlan: "yes" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_color").set(
+      validListingPayload(ALICE_UID, { color: "NeonPlaid" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_vin").set(
+      validListingPayload(ALICE_UID, { vin: "SHORTVIN" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_vin_letter_o").set(
+      validListingPayload(ALICE_UID, { vin: "1HGCM82633A00435O" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_drivetrain").set(
+      validListingPayload(ALICE_UID, { drivetrain: "TrackDrive" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("listings").doc("car_bad_mpg").set(
+      validListingPayload(ALICE_UID, { mpgCombined: 999 })
+    )
+  );
+
+  // Aligned queries succeed; unfiltered list fails
+  await assertSucceeds(bobDb.collection("listings").where("status", "==", "active").get());
+  await assertSucceeds(aliceDb.collection("listings").where("sellerId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("listings").get());
+
+  // Non-owner cannot edit or delete
+  await assertFails(bobDb.collection("listings").doc("car_101").update({ price: 100, updatedAt: pastDate(500) }));
+  await assertFails(bobDb.collection("listings").doc("car_101").delete());
+
+  // Seller edits price while active, then marks sold (terminal state)
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_101").update({
+      price: 31500,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_101").update({
+      status: "sold",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Once sold, subsequent updates are rejected
+  await assertFails(
+    aliceDb.collection("listings").doc("car_101").update({
+      price: 29900,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Direct seller conversations and messages enforce participant-only access", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listings").doc("car_202").set(validListingPayload(ALICE_UID));
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const convId = "car_202_bob_buyer_456";
+
+  // Bob starts conversation as buyer
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).set({
+      listingId: "car_202",
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      listingPrice: 32900,
+      listingImageKey: "suv",
+      buyerId: BOB_UID,
+      buyerName: "Bob B.",
+      sellerId: ALICE_UID,
+      sellerName: "Alice M.",
+      participantIds: [BOB_UID, ALICE_UID],
+      lastMessage: "Hi, is this still available?",
+      lastSenderId: BOB_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob sends message
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_1").set({
+      senderId: BOB_UID,
+      senderName: "Bob B.",
+      text: "Hi, is this still available?",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: ts,
+    })
+  );
+
+  // Alice replies and updates conversation preview
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_2").set({
+      senderId: ALICE_UID,
+      senderName: "Alice M.",
+      text: "Yes! Happy to meet for a test drive.",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).update({
+      lastMessage: "Yes! Happy to meet for a test drive.",
+      lastSenderId: ALICE_UID,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Participant queries succeed; outsider or unfiltered fail
+  await assertSucceeds(
+    aliceDb.collection("conversations").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages")
+      .where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertFails(carolDb.collection("conversations").doc(convId).get());
+  await assertFails(carolDb.collection("conversations").get());
+  await assertFails(
+    carolDb.collection("conversations").doc(convId).collection("messages")
+      .where("participantIds", "array-contains", ALICE_UID).get()
+  );
+});
+
+test("Messaging inquiries enforce pending start, seller-only accept/decline, phone privacy, and declined lock", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listings").doc("car_203").set(validListingPayload(ALICE_UID));
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(6000);
+  const convId = "car_203_bob_buyer_456";
+  const convDeclineId = "car_204_bob_buyer_456";
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listings").doc("car_204").set(validListingPayload(ALICE_UID));
+  });
+
+  const validInquiryCreate = {
+    listingId: "car_203",
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingPrice: 32900,
+    listingImageKey: "suv",
+    buyerId: BOB_UID,
+    buyerName: "Bob B.",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    lastMessage: "Is this available?",
+    lastSenderId: BOB_UID,
+    inquiryStatus: "pending",
+    sellerPhoneShared: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Buyer cannot spoof pre-accepted inquiry or reveal seller phone on create
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).set({
+      ...validInquiryCreate,
+      inquiryStatus: "accepted",
+    })
+  );
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).set({
+      ...validInquiryCreate,
+      sellerPhoneShared: true,
+      sellerSharedPhone: "555-019-9999",
+    })
+  );
+
+  // Valid pending inquiry create succeeds
+  await assertSucceeds(bobDb.collection("conversations").doc(convId).set(validInquiryCreate));
+
+  // Buyer cannot self-accept; Seller cannot share phone while still pending
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).update({
+      inquiryStatus: "accepted",
+      inquiryRespondedAt: pastDate(3000),
+      lastMessage: "Self accepted",
+      lastSenderId: BOB_UID,
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).update({
+      sellerPhoneShared: true,
+      sellerSharedPhone: "555-234-5678",
+      lastMessage: "Call me",
+      lastSenderId: ALICE_UID,
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Seller accepts inquiry (phone remains private initially)
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).update({
+      inquiryStatus: "accepted",
+      declineReason: null,
+      inquiryRespondedAt: pastDate(2500),
+      lastMessage: "Accepted inquiry — private chat open.",
+      lastSenderId: ALICE_UID,
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // After accepting, seller may optionally share a contact number
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).update({
+      sellerPhoneShared: true,
+      sellerSharedPhone: "555-234-5678",
+      lastMessage: "Shared phone number for meetup.",
+      lastSenderId: ALICE_UID,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Second thread: Seller declines inquiry -> new messages are blocked
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convDeclineId).set({
+      ...validInquiryCreate,
+      listingId: "car_204",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convDeclineId).update({
+      inquiryStatus: "declined",
+      declineReason: "Pending sale with another local buyer",
+      inquiryRespondedAt: pastDate(1500),
+      lastMessage: "Declined inquiry: Pending sale with another local buyer",
+      lastSenderId: ALICE_UID,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("conversations").doc(convDeclineId).collection("messages").doc("msg_after_decline").set({
+      senderId: BOB_UID,
+      senderName: "Bob B.",
+      text: "Hello?",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(500),
+    })
+  );
+});
+
+test("Seller reviews enforce 1-5 stars, no self-review, listing verification, and author-only edits", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("listings").doc("car_303").set(validListingPayload(ALICE_UID));
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const reviewId = `car_303_${BOB_UID}`;
+
+  // Bob creates a valid 5-star review for Alice's car listing
+  await assertSucceeds(
+    bobDb.collection("sellerReviews").doc(reviewId).set({
+      sellerId: ALICE_UID,
+      listingId: "car_303",
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      reviewerId: BOB_UID,
+      reviewerName: "Bob B.",
+      rating: 5,
+      comment: "Smooth test drive, exact car condition as described, transparent title handover.",
+      transactionOutcome: "Purchased",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Signed-in users can read scoped/bounded seller reviews; unbounded full-collection scraping & unauth are denied
+  await assertSucceeds(carolDb.collection("sellerReviews").where("sellerId", "==", ALICE_UID).limit(10).get());
+  await assertSucceeds(aliceDb.collection("sellerReviews").where("sellerId", "==", ALICE_UID).get());
+  await assertFails(carolDb.collection("sellerReviews").get());
+  await assertFails(unauthDb.collection("sellerReviews").get());
+
+  // Bob can update his own review
+  await assertSucceeds(
+    bobDb.collection("sellerReviews").doc(reviewId).update({
+      rating: 4,
+      comment: "Great vehicle overall, minor delay at bank branch.",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Carol cannot update or delete Bob's review
+  await assertFails(
+    carolDb.collection("sellerReviews").doc(reviewId).update({
+      rating: 1,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(carolDb.collection("sellerReviews").doc(reviewId).delete());
+
+  // Seller Alice cannot review herself
+  await assertFails(
+    aliceDb.collection("sellerReviews").doc(`car_303_${ALICE_UID}`).set({
+      sellerId: ALICE_UID,
+      listingId: "car_303",
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      reviewerId: ALICE_UID,
+      reviewerName: "Alice M.",
+      rating: 5,
+      comment: "Best seller ever!",
+      transactionOutcome: "Purchased",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Out-of-range rating (0 or 6) fails
+  await assertFails(
+    carolDb.collection("sellerReviews").doc(`car_303_${CAROL_UID}`).set({
+      sellerId: ALICE_UID,
+      listingId: "car_303",
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      reviewerId: CAROL_UID,
+      reviewerName: "Carol C.",
+      rating: 6,
+      comment: "Invalid rating count.",
+      transactionOutcome: "Test Drive",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Wrong doc ID or spoofed sellerId fails
+  await assertFails(
+    carolDb.collection("sellerReviews").doc("arbitrary_id").set({
+      sellerId: ALICE_UID,
+      listingId: "car_303",
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      reviewerId: CAROL_UID,
+      reviewerName: "Carol C.",
+      rating: 5,
+      comment: "Nice seller.",
+      transactionOutcome: "Test Drive",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Author can delete own review
+  await assertSucceeds(bobDb.collection("sellerReviews").doc(reviewId).delete());
+});
+
+test("Live support messages enforce owner isolation, valid roles, and immutability", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(4000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_1").set({
+      userId: ALICE_UID,
+      role: "user",
+      text: "How do I verify a 17-character VIN when listing my car?",
+      topic: "VIN Lookup",
+      createdAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_2").set({
+      userId: ALICE_UID,
+      role: "support",
+      text: "Enter the 17-character VIN in Sell Car and tap Lookup to auto-fill Year, Make, and Model.",
+      createdAt: pastDate(2000),
+    })
+  );
+
+  // Reject invalid role or empty text
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_bad_role").set({
+      userId: ALICE_UID,
+      role: "admin",
+      text: "Invalid role",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_empty").set({
+      userId: ALICE_UID,
+      role: "user",
+      text: "",
+      createdAt: ts,
+    })
+  );
+
+  // Owner can list and delete; updates are forbidden
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_1").update({
+      text: "Edited",
+    })
+  );
+
+  // Other users cannot read, write, or delete Alice's support messages
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("supportMessages").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_3").set({
+      userId: ALICE_UID,
+      role: "user",
+      text: "Spoofed message",
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_1").delete()
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("supportMessages").doc("sup_1").delete()
+  );
+});
+
+test("Verified seller badges allow owner updates and public read for verified flags while rejecting unverified spoofing or PII fields", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(3000);
+
+  // Alice can mark her own profile and active listing as verified
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice M.",
+      city: "San Francisco, CA",
+      preferredRadiusMiles: 25,
+      notifyMessages: true,
+      notifySavedSearches: true,
+      verifiedSeller: true,
+      verifiedAt: ts,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_verified_1").set(
+      validListingPayload(ALICE_UID, { sellerVerified: true })
+    )
+  );
+
+  // Alice writes public VerifiedSellerStatus doc
+  await assertSucceeds(
+    aliceDb.collection("verifiedSellers").doc(ALICE_UID).set({
+      sellerId: ALICE_UID,
+      verified: true,
+      verifiedAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Bob can query verifiedSellers where verified == true, and get Alice's status
+  await assertSucceeds(
+    bobDb.collection("verifiedSellers").where("verified", "==", true).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("verifiedSellers").doc(ALICE_UID).get()
+  );
+
+  // Unauthenticated reads fail; Bob cannot write Alice's badge or store DL photo PII
+  await assertFails(
+    unauthDb.collection("verifiedSellers").where("verified", "==", true).get()
+  );
+  await assertFails(
+    bobDb.collection("verifiedSellers").doc(ALICE_UID).set({
+      sellerId: ALICE_UID,
+      verified: true,
+      verifiedAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection("verifiedSellers").doc(BOB_UID).set({
+      sellerId: BOB_UID,
+      verified: true,
+      licensePhotoBase64: "forbidden_pii",
+      verifiedAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Transit insurance passes enforce participant isolation, dual confirmation, and atomic listing sold transition", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const futureExpiry = new Date(Date.now() + 72 * 3600 * 1000);
+  const passId = `car_transit_1_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_transit_1").set(validListingPayload(ALICE_UID))
+  );
+
+  const validPassCreate = {
+    listingId: "car_transit_1",
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingPrice: 32900,
+    listingYear: 2023,
+    listingVin: "KM8KRDAF5PU123456",
+    buyerId: BOB_UID,
+    buyerName: "Bob Buyer",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    durationKey: "3D",
+    coverageTier: "FULL",
+    estimatedPremiumUsd: 129,
+    deductibleUsd: 500,
+    liabilityLimitLabel: "$100k / $300k + Collision & Comp",
+    deliveryMethod: "IN_PERSON",
+    handoffCity: "San Francisco, CA",
+    handoffNotes: "Meet at Chase Bank parking lot at 2 PM",
+    status: "pending_seller",
+    buyerConfirmed: true,
+    sellerConfirmed: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Buyer cannot skip directly to issued status on create
+  await assertFails(
+    bobDb.collection("transitPasses").doc(passId).set({
+      ...validPassCreate,
+      status: "issued",
+      sellerConfirmed: true,
+      certificateCode: "LLC-FAKE-12345",
+      issuedAt: ts,
+      expiresAt: futureExpiry,
+    })
+  );
+
+  // Outsider or unauthenticated user cannot read or create pass
+  await assertFails(unauthDb.collection("transitPasses").doc(passId).set(validPassCreate));
+  await assertFails(carolDb.collection("transitPasses").doc(passId).set(validPassCreate));
+
+  // Buyer creates pending_seller proposal
+  await assertSucceeds(
+    bobDb.collection("transitPasses").doc(passId).set(validPassCreate)
+  );
+
+  // Carol cannot read or list Alice/Bob's transit pass
+  await assertFails(carolDb.collection("transitPasses").doc(passId).get());
+  await assertFails(carolDb.collection("transitPasses").get());
+
+  // Both participants can list with participantIds array-contains
+  await assertSucceeds(
+    aliceDb.collection("transitPasses").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("transitPasses").where("participantIds", "array-contains", BOB_UID).get()
+  );
+
+  // Seller cannot mark issued without also marking the listing sold in the same batch
+  await assertFails(
+    aliceDb.collection("transitPasses").doc(passId).update({
+      status: "issued",
+      buyerConfirmed: true,
+      sellerConfirmed: true,
+      certificateCode: "LLC-CAR1-BOB-12345",
+      issuedAt: pastDate(1000),
+      expiresAt: futureExpiry,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Seller finalizes via atomic batch: issues certificate + marks listing sold
+  const finalizeBatch = aliceDb.batch();
+  finalizeBatch.update(aliceDb.collection("transitPasses").doc(passId), {
+    status: "issued",
+    buyerConfirmed: true,
+    sellerConfirmed: true,
+    certificateCode: "LLC-CAR1-BOB-12345",
+    issuedAt: pastDate(1000),
+    expiresAt: futureExpiry,
+    updatedAt: pastDate(1000),
+  });
+  finalizeBatch.update(aliceDb.collection("listings").doc("car_transit_1"), {
+    status: "sold",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(finalizeBatch.commit());
+
+  // Once issued, terminal lock prevents further edits to the transit pass
+  await assertFails(
+    aliceDb.collection("transitPasses").doc(passId).update({
+      status: "cancelled",
+      buyerConfirmed: false,
+      sellerConfirmed: false,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Test seller-proposes -> buyer-confirms atomic batch path as well
+  const car2Id = "car_transit_2";
+  const pass2Id = `${car2Id}_${BOB_UID}`;
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(car2Id).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb.collection("transitPasses").doc(pass2Id).set({
+      ...validPassCreate,
+      listingId: car2Id,
+      status: "pending_buyer",
+      buyerConfirmed: false,
+      sellerConfirmed: true,
+    })
+  );
+  const buyerFinalizeBatch = bobDb.batch();
+  buyerFinalizeBatch.update(bobDb.collection("transitPasses").doc(pass2Id), {
+    status: "issued",
+    buyerConfirmed: true,
+    sellerConfirmed: true,
+    certificateCode: "LLC-CAR2-BOB-99999",
+    issuedAt: pastDate(500),
+    expiresAt: futureExpiry,
+    updatedAt: pastDate(500),
+  });
+  buyerFinalizeBatch.update(bobDb.collection("listings").doc(car2Id), {
+    status: "sold",
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(buyerFinalizeBatch.commit());
+});
+
+test("Dual-party sale confirmations enforce participant isolation, single-party create, atomic sold batch, cancellation, and terminal lock", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const sale1Id = `car_sale_1_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("car_sale_1").set(validListingPayload(ALICE_UID))
+  );
+
+  const validBuyerConfirmCreate = {
+    listingId: "car_sale_1",
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingMake: "Hyundai",
+    listingModel: "Ioniq 5",
+    listingYear: 2023,
+    listingMileage: 18400,
+    listingVin: "KM8KRDAF5PU123456",
+    agreedPriceUsd: 32500,
+    paymentMethod: "Cashier's Check",
+    buyerId: BOB_UID,
+    buyerName: "Bob Buyer",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    status: "pending_seller",
+    buyerConfirmed: true,
+    sellerConfirmed: false,
+    buyerConfirmedAt: ts,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Buyer cannot skip directly to completed on create
+  await assertFails(
+    bobDb.collection("saleConfirmations").doc(sale1Id).set({
+      ...validBuyerConfirmCreate,
+      status: "completed",
+      sellerConfirmed: true,
+      sellerConfirmedAt: ts,
+      finalizedAt: ts,
+      certificateCode: "LLC-SALE-FAKE-12345",
+    })
+  );
+
+  // Unauthenticated or non-participant outsider cannot read or create
+  await assertFails(unauthDb.collection("saleConfirmations").doc(sale1Id).set(validBuyerConfirmCreate));
+  await assertFails(carolDb.collection("saleConfirmations").doc(sale1Id).set(validBuyerConfirmCreate));
+
+  // Buyer initiates sale confirmation (pending_seller)
+  await assertSucceeds(
+    bobDb.collection("saleConfirmations").doc(sale1Id).set(validBuyerConfirmCreate)
+  );
+
+  // Outsider Carol cannot read or list
+  await assertFails(carolDb.collection("saleConfirmations").doc(sale1Id).get());
+  await assertFails(carolDb.collection("saleConfirmations").get());
+
+  // Buyer and seller can list their own confirmations with array-contains
+  await assertSucceeds(
+    aliceDb.collection("saleConfirmations").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("saleConfirmations").where("participantIds", "array-contains", BOB_UID).get()
+  );
+
+  // Seller cannot complete without atomically marking listing sold in the same batch
+  await assertFails(
+    aliceDb.collection("saleConfirmations").doc(sale1Id).update({
+      status: "completed",
+      buyerConfirmed: true,
+      sellerConfirmed: true,
+      certificateCode: "LLC-SALE-CAR1-BOB-12345",
+      sellerConfirmedAt: pastDate(1000),
+      finalizedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Buyer cannot self-complete a pending_seller confirmation
+  const badSelfBatch = bobDb.batch();
+  badSelfBatch.update(bobDb.collection("saleConfirmations").doc(sale1Id), {
+    status: "completed",
+    buyerConfirmed: true,
+    sellerConfirmed: true,
+    certificateCode: "LLC-SALE-CAR1-BOB-12345",
+    sellerConfirmedAt: pastDate(1000),
+    finalizedAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  });
+  badSelfBatch.update(bobDb.collection("listings").doc("car_sale_1"), {
+    status: "sold",
+    updatedAt: pastDate(1000),
+  });
+  await assertFails(badSelfBatch.commit());
+
+  // Seller confirms via atomic batch: issues Digital Sale Certificate + marks listing sold
+  const sellerFinalizeBatch = aliceDb.batch();
+  sellerFinalizeBatch.update(aliceDb.collection("saleConfirmations").doc(sale1Id), {
+    status: "completed",
+    buyerConfirmed: true,
+    sellerConfirmed: true,
+    certificateCode: "LLC-SALE-CAR1-BOB-12345",
+    sellerConfirmedAt: pastDate(1000),
+    finalizedAt: pastDate(1000),
+    updatedAt: pastDate(1000),
+  });
+  sellerFinalizeBatch.update(aliceDb.collection("listings").doc("car_sale_1"), {
+    status: "sold",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(sellerFinalizeBatch.commit());
+
+  // Terminal lock prevents modifying or cancelling once completed
+  await assertFails(
+    aliceDb.collection("saleConfirmations").doc(sale1Id).update({
+      status: "cancelled",
+      buyerConfirmed: false,
+      sellerConfirmed: false,
+      buyerConfirmedAt: null,
+      sellerConfirmedAt: null,
+      finalizedAt: null,
+      certificateCode: null,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Seller-initiates -> cancel -> re-confirm -> buyer-confirms atomic batch path
+  const car2Id = "car_sale_2";
+  const sale2Id = `${car2Id}_${BOB_UID}`;
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(car2Id).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb.collection("saleConfirmations").doc(sale2Id).set({
+      ...validBuyerConfirmCreate,
+      listingId: car2Id,
+      status: "pending_buyer",
+      buyerConfirmed: false,
+      sellerConfirmed: true,
+      buyerConfirmedAt: null,
+      sellerConfirmedAt: ts,
+    })
+  );
+
+  // Seller withdraws pending confirmation
+  await assertSucceeds(
+    aliceDb.collection("saleConfirmations").doc(sale2Id).update({
+      status: "cancelled",
+      buyerConfirmed: false,
+      sellerConfirmed: false,
+      buyerConfirmedAt: null,
+      sellerConfirmedAt: null,
+      finalizedAt: null,
+      certificateCode: null,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Seller re-confirms from cancelled with updated agreed price
+  await assertSucceeds(
+    aliceDb.collection("saleConfirmations").doc(sale2Id).update({
+      agreedPriceUsd: 31900,
+      paymentMethod: "Cash",
+      status: "pending_buyer",
+      buyerConfirmed: false,
+      sellerConfirmed: true,
+      sellerConfirmedAt: pastDate(1500),
+      buyerConfirmedAt: null,
+      finalizedAt: null,
+      certificateCode: null,
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Buyer confirms via atomic batch -> generates certificate + marks car2 sold
+  const buyerFinalizeBatch = bobDb.batch();
+  buyerFinalizeBatch.update(bobDb.collection("saleConfirmations").doc(sale2Id), {
+    status: "completed",
+    buyerConfirmed: true,
+    sellerConfirmed: true,
+    certificateCode: "LLC-SALE-CAR2-BOB-54321",
+    buyerConfirmedAt: pastDate(500),
+    finalizedAt: pastDate(500),
+    updatedAt: pastDate(500),
+  });
+  buyerFinalizeBatch.update(bobDb.collection("listings").doc(car2Id), {
+    status: "sold",
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(buyerFinalizeBatch.commit());
+
+  // Buyer Bob (participant in saleConfirmation) can still get the sold listing detail; outsider Carol cannot
+  await assertSucceeds(bobDb.collection("listings").doc("car_sale_1").get());
+  await assertSucceeds(bobDb.collection("listings").doc(car2Id).get());
+  await assertFails(carolDb.collection("listings").doc("car_sale_1").get());
+  await assertFails(carolDb.collection("listings").doc(car2Id).get());
+});
+
+test("Sold listings remain readable via get only by seller or participating buyers, never unrelated users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const carId = "car_sold_get_1";
+  const convId = `${carId}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).set({
+      listingId: carId,
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      listingPrice: 32900,
+      listingImageKey: "suv",
+      buyerId: BOB_UID,
+      buyerName: "Bob B.",
+      sellerId: ALICE_UID,
+      sellerName: "Alice M.",
+      participantIds: [BOB_UID, ALICE_UID],
+      lastMessage: "Interested in seeing this vehicle",
+      lastSenderId: BOB_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).update({
+      status: "sold",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Seller Alice and participating buyer Bob can get sold listing
+  await assertSucceeds(aliceDb.collection("listings").doc(carId).get());
+  await assertSucceeds(bobDb.collection("listings").doc(carId).get());
+
+  // Unrelated outsider Carol cannot get the sold listing
+  await assertFails(carolDb.collection("listings").doc(carId).get());
+});
+
+test("Digital Insurance Certificate chat messages match codec bounds and respect declined lock", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const carId = "car_cert_1";
+  const convId = `${carId}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).set({
+      listingId: carId,
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      listingPrice: 32900,
+      listingImageKey: "suv",
+      buyerId: BOB_UID,
+      buyerName: "Bob B.",
+      sellerId: ALICE_UID,
+      sellerName: "Alice M.",
+      participantIds: [BOB_UID, ALICE_UID],
+      lastMessage: "Confirmed vehicle sale",
+      lastSenderId: BOB_UID,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const certMessage = [
+    "Digital Insurance Certificate · LLC-SALE-CARC-BOB-12345",
+    "Vehicle: 2023 Hyundai Ioniq 5 SEL AWD",
+    "VIN: KM8KRDAF5PU123456",
+    "Coverage: 3 Days | Full Protection | $129 | Deductible $500",
+    "Limits: $100k / $300k + Collision & Comp",
+    "Parties: Buyer Bob Buyer | Seller Alice M.",
+    "Delivery: In-Person Drive-Home Handoff | San Francisco, CA",
+    "Term: Dec 14, 2026 2:00 PM | Dec 17, 2026 2:00 PM",
+    "Status: Dual-Party Confirmed",
+  ].join("\n");
+
+  // Posting InsuranceSummaryDocumentCodec formatted message + updating conversation lastMessage succeeds
+  const certBatch = bobDb.batch();
+  certBatch.set(bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_cert_1"), {
+    senderId: BOB_UID,
+    senderName: "Bob Buyer",
+    text: certMessage,
+    participantIds: [BOB_UID, ALICE_UID],
+    createdAt: pastDate(1000),
+  });
+  certBatch.update(bobDb.collection("conversations").doc(convId), {
+    lastMessage: certMessage.slice(0, 500),
+    lastSenderId: BOB_UID,
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(certBatch.commit());
+
+  // Exceeding 1000-char limit or spoofing senderId fails
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_too_long").set({
+      senderId: BOB_UID,
+      senderName: "Bob Buyer",
+      text: "x".repeat(1001),
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_spoof").set({
+      senderId: ALICE_UID,
+      senderName: "Alice M.",
+      text: certMessage,
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    carolDb.collection("conversations").doc(convId).collection("messages").doc("msg_outsider").set({
+      senderId: CAROL_UID,
+      senderName: "Carol C.",
+      text: certMessage,
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(500),
+    })
+  );
+});
+
+test("WebRTC videoCalls and ICE candidates enforce participant isolation, role locks, and terminal state", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const carId = "car_call_1";
+  const callId = `${carId}_${BOB_UID}_1700000000`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(validListingPayload(ALICE_UID))
+  );
+
+  const validCallPayload = {
+    listingId: carId,
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingPrice: 32900,
+    callerId: BOB_UID,
+    callerName: "Bob Buyer",
+    calleeId: ALICE_UID,
+    calleeName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    status: "ringing",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated, outsider, or callerId mismatch create fails
+  await assertFails(unauthDb.collection("videoCalls").doc(callId).set(validCallPayload));
+  await assertFails(carolDb.collection("videoCalls").doc(callId).set(validCallPayload));
+  await assertFails(
+    bobDb.collection("videoCalls").doc(callId).set({
+      ...validCallPayload,
+      status: "connected",
+    })
+  );
+
+  // Bob initiates ringing call to seller Alice
+  await assertSucceeds(bobDb.collection("videoCalls").doc(callId).set(validCallPayload));
+
+  // Participant-filtered list succeeds; unfiltered list and outsider reads fail
+  await assertSucceeds(
+    aliceDb.collection("videoCalls").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(bobDb.collection("videoCalls").doc(callId).get());
+  await assertFails(carolDb.collection("videoCalls").doc(callId).get());
+  await assertFails(aliceDb.collection("videoCalls").get());
+
+  // Only caller (Bob) can publish offerSdp; callee (Alice) cannot overwrite offerSdp
+  await assertFails(
+    aliceDb.collection("videoCalls").doc(callId).update({
+      offerSdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n",
+      offerType: "offer",
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("videoCalls").doc(callId).update({
+      offerSdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n",
+      offerType: "offer",
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  // Only callee (Alice) can publish answerSdp + transition to connected
+  await assertFails(
+    bobDb.collection("videoCalls").doc(callId).update({
+      answerSdp: "v=0\r\no=- 9 2 IN IP4 127.0.0.1\r\n",
+      answerType: "answer",
+      status: "connected",
+      updatedAt: pastDate(2500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("videoCalls").doc(callId).update({
+      answerSdp: "v=0\r\no=- 9 2 IN IP4 127.0.0.1\r\n",
+      answerType: "answer",
+      status: "connected",
+      updatedAt: pastDate(2500),
+    })
+  );
+
+  // Cannot revert connected call back to ringing
+  await assertFails(
+    bobDb.collection("videoCalls").doc(callId).update({
+      status: "ringing",
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Caller and callee ICE candidate subcollections enforce participantIds query & sender identity
+  await assertSucceeds(
+    bobDb.collection("videoCalls").doc(callId).collection("callerCandidates").doc("cand_caller_1").set({
+      senderId: BOB_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:1 1 UDP 2122252543 192.168.1.2 50000 typ host",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("videoCalls").doc(callId).collection("calleeCandidates").doc("cand_callee_1").set({
+      senderId: ALICE_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:2 1 UDP 2122252543 192.168.1.3 50001 typ host",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(1800),
+    })
+  );
+
+  // Filtered candidate queries succeed; unfiltered queries and outsider access fail
+  await assertSucceeds(
+    aliceDb.collection("videoCalls").doc(callId).collection("callerCandidates")
+      .where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("videoCalls").doc(callId).collection("calleeCandidates")
+      .where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    aliceDb.collection("videoCalls").doc(callId).collection("callerCandidates").get()
+  );
+  await assertFails(
+    carolDb.collection("videoCalls").doc(callId).collection("callerCandidates").doc("cand_caller_1").get()
+  );
+  await assertFails(
+    carolDb.collection("videoCalls").doc(callId).collection("callerCandidates")
+      .where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(
+    carolDb.collection("videoCalls").doc(callId).collection("calleeCandidates").add({
+      senderId: CAROL_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      candidate: "candidate:3 1 UDP 2122252543 10.0.0.1 50002 typ host",
+      participantIds: [BOB_UID, ALICE_UID],
+      createdAt: pastDate(1500),
+    })
+  );
+
+  // Participant ends call -> terminal lock prevents further updates
+  await assertSucceeds(
+    bobDb.collection("videoCalls").doc(callId).update({
+      status: "ended",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("videoCalls").doc(callId).update({
+      status: "connected",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Transit pass cancel-and-revise and listing sellerVerified batch backfill succeed", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+  const carId = "car_revise_1";
+  const passId = `${carId}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(validListingPayload(ALICE_UID))
+  );
+
+  // Alice backfills sellerVerified onto active listing
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).update({
+      sellerVerified: true,
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  // Bob proposes transit pass -> cancels -> revises terms
+  await assertSucceeds(
+    bobDb.collection("transitPasses").doc(passId).set({
+      listingId: carId,
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      listingPrice: 32900,
+      listingYear: 2023,
+      buyerId: BOB_UID,
+      buyerName: "Bob Buyer",
+      sellerId: ALICE_UID,
+      sellerName: "Alice M.",
+      participantIds: [BOB_UID, ALICE_UID],
+      durationKey: "24H",
+      coverageTier: "BASIC",
+      estimatedPremiumUsd: 34,
+      deductibleUsd: 0,
+      liabilityLimitLabel: "$30k / $60k / $25k Liability + 50-mi Tow",
+      deliveryMethod: "IN_PERSON",
+      handoffCity: "Oakland, CA",
+      status: "pending_seller",
+      buyerConfirmed: true,
+      sellerConfirmed: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("transitPasses").doc(passId).update({
+      status: "cancelled",
+      buyerConfirmed: false,
+      sellerConfirmed: false,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("transitPasses").doc(passId).update({
+      durationKey: "7D",
+      coverageTier: "FULL",
+      estimatedPremiumUsd: 215,
+      deductibleUsd: 500,
+      liabilityLimitLabel: "$100k / $300k + Collision & Comp",
+      deliveryMethod: "CARRIER_TRANSPORT",
+      handoffCity: "San Jose, CA",
+      handoffNotes: "Insured enclosed carrier pickup",
+      status: "pending_buyer",
+      buyerConfirmed: false,
+      sellerConfirmed: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+});
+
+test("Listing service records allow seller writes, shopper reads, and confirmed buyer post-sale reads", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(8000);
+  const carId = "car_maint_1";
+  const recId = "rec_oil_1";
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(
+      validListingPayload(ALICE_UID, {
+        gigWorkEligible: true,
+        gigPlatforms: ["Rideshare", "Food Delivery"],
+        allowRentToOwnZeroDown: true,
+      })
+    )
+  );
+
+  const validServicePayload = {
+    listingId: carId,
+    sellerId: ALICE_UID,
+    category: "Oil & Filter",
+    title: "Full Synthetic 0W-20 Oil & Filter",
+    serviceDateEpochMs: Date.now() - 86400000 * 30,
+    mileageAtService: 13800,
+    providerName: "Bay Area Auto Care",
+    costUsd: 89,
+    notes: "Replaced cabin filter and topped off washer fluid.",
+    receiptPhotoBase64: "dGVzdF9yZWNlaXB0X2Jhc2U2NA==",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated & non-seller cannot create service records
+  await assertFails(
+    unauthDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).set(validServicePayload)
+  );
+  await assertFails(
+    bobDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).set({
+      ...validServicePayload,
+      sellerId: BOB_UID,
+    })
+  );
+
+  // Seller creates valid service record
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).set(validServicePayload)
+  );
+
+  // Shoppers can read active listing service records
+  await assertSucceeds(
+    bobDb.collection("listings").doc(carId).collection("serviceRecords").get()
+  );
+
+  // Bob cannot update or delete Alice's service record
+  await assertFails(
+    bobDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).update({
+      title: "Tampered",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).delete()
+  );
+
+  // Seller can update mutable service fields
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).collection("serviceRecords").doc(recId).update({
+      mileageAtService: 13900,
+      costUsd: 95,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Once Bob completes sale confirmation and listing becomes sold:
+  const saleId = `${carId}_${BOB_UID}`;
+  const saleTs = pastDate(3000);
+  await assertSucceeds(
+    bobDb.collection("saleConfirmations").doc(saleId).set({
+      listingId: carId,
+      listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+      listingMake: "Hyundai",
+      listingModel: "Ioniq 5",
+      listingYear: 2023,
+      listingMileage: 14200,
+      agreedPriceUsd: 32500,
+      paymentMethod: "Cashier's Check",
+      buyerId: BOB_UID,
+      buyerName: "Bob Buyer",
+      sellerId: ALICE_UID,
+      sellerName: "Alice M.",
+      participantIds: [BOB_UID, ALICE_UID],
+      status: "pending_seller",
+      buyerConfirmed: true,
+      sellerConfirmed: false,
+      buyerConfirmedAt: saleTs,
+      createdAt: saleTs,
+      updatedAt: saleTs,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).update({
+      status: "sold",
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Confirmed buyer Bob can still read service records; unrelated outsider Carol cannot
+  await assertSucceeds(
+    bobDb.collection("listings").doc(carId).collection("serviceRecords").get()
+  );
+  await assertFails(
+    carolDb.collection("listings").doc(carId).collection("serviceRecords").get()
+  );
+});
+
+test("Buyer My Garage vehicles, maintenance milestones, and completion logs enforce strict owner isolation", async () => {
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const ts = pastDate(5000);
+  const carId = "car_garage_1";
+  const milestoneId = "ms_tires_1";
+  const logId = "log_tires_1";
+
+  const garagePayload = {
+    userId: BOB_UID,
+    listingId: carId,
+    vehicleTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    make: "Hyundai",
+    model: "Ioniq 5",
+    year: 2023,
+    fuelType: "Electric",
+    vin: "KM8KRDAF5PU123456",
+    purchasePriceUsd: 32500,
+    purchaseMileage: 14200,
+    currentMileage: 14200,
+    lastOdometerUpdateEpochMs: Date.now() - 10000,
+    imageKey: "suv",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("garageVehicles").doc(carId).set(garagePayload)
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("garageVehicles").doc(carId).get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("garageVehicles").doc(carId).update({
+      currentMileage: 99999,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Bob updates odometer
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("garageVehicles").doc(carId).update({
+      currentMileage: 15800,
+      lastOdometerUpdateEpochMs: Date.now() - 1000,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Milestone create & update (including optional nextDueMileage)
+  const milestonePayload = {
+    userId: BOB_UID,
+    listingId: carId,
+    category: "Tires & Alignment",
+    title: "Tire Rotation & Tread Check",
+    intervalMiles: 7500,
+    intervalMonths: 6,
+    lastServiceMileage: 10000,
+    nextDueMileage: 17500,
+    lastServiceEpochMs: Date.now() - 86400000 * 60,
+    nextDueEpochMs: Date.now() + 86400000 * 120,
+    customReminder: false,
+    completedCount: 0,
+    notes: "Rotate front to back",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("maintenanceMilestones").doc(milestoneId).set(milestonePayload)
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("maintenanceMilestones").get()
+  );
+
+  // Reject invalid milestone with both intervals == 0
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).collection("maintenanceMilestones").doc("ms_invalid").set({
+      ...milestonePayload,
+      intervalMiles: 0,
+      intervalMonths: 0,
+    })
+  );
+
+  // Complete milestone + append maintenance log
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("maintenanceMilestones").doc(milestoneId).update({
+      lastServiceMileage: 15800,
+      nextDueMileage: 23300,
+      lastServiceEpochMs: Date.now() - 2000,
+      nextDueEpochMs: Date.now() + 86400000 * 180,
+      completedCount: 1,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("maintenanceLogs").doc(logId).set({
+      userId: BOB_UID,
+      listingId: carId,
+      milestoneId,
+      category: "Tires & Alignment",
+      title: "Tire Rotation & Tread Check",
+      mileageAtService: 15800,
+      serviceDateEpochMs: Date.now() - 2000,
+      providerName: "Discount Tire",
+      costUsd: 45,
+      notes: "All 4 tires rotated & balanced.",
+      createdAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("maintenanceLogs").get()
+  );
+});
+
+test("Seller first-time MSO title preps and listing readiness badge enforce strict ownership & schema validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+  const prepId = "prep_mso_1";
+  const carId = "car_mso_1";
+
+  const prepPayload = {
+    prepId,
+    sellerId: ALICE_UID,
+    vehicleTitle: "2025 Rivian R2 Launch Edition",
+    vin: "7PDSGABA8SN123456",
+    msoNumberHint: "992140",
+    stateCode: "CA",
+    countyName: "San Francisco County",
+    cityName: "San Francisco",
+    completedItemIds: ["mso_original_chain", "vin_fmvss_safety_label"],
+    itemNotes: {
+      mso_original_chain: "Factory MSO signed and notarized",
+      vin_fmvss_safety_label: "CHP VIN inspection REG 31 scheduled",
+    },
+    readinessStatus: "IN_PROGRESS",
+    verifiedCount: 2,
+    totalCount: 7,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc(prepId).set(prepPayload)
+  );
+
+  // Cross-user read/write denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc(prepId).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc(prepId).update({
+      readinessStatus: "VERIFIED_READY",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Reject mismatched prepId, invalid stateCode, or verifiedCount > totalCount
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc("prep_mismatch").set({
+      ...prepPayload,
+      prepId: "wrong_id",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc("prep_bad_state").set({
+      ...prepPayload,
+      prepId: "prep_bad_state",
+      stateCode: "ZZ",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc("prep_bad_count").set({
+      ...prepPayload,
+      prepId: "prep_bad_count",
+      verifiedCount: 9,
+      totalCount: 7,
+    })
+  );
+
+  // Valid non-pilot states (FL, IL, PA) succeed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc("prep_fl").set({
+      ...prepPayload,
+      prepId: "prep_fl",
+      stateCode: "FL",
+      countyName: "Miami-Dade County",
+      cityName: "Miami",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc("prep_pa").set({
+      ...prepPayload,
+      prepId: "prep_pa",
+      stateCode: "PA",
+      countyName: "Allegheny County",
+      cityName: "Pittsburgh",
+    })
+  );
+
+  // Publish MSO listing with readiness badge fields
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(
+      validListingPayload(ALICE_UID, {
+        firstTimeMsoTitle: true,
+        titlePrepStatus: "IN_PROGRESS",
+        titlePrepVerifiedCount: 2,
+        titlePrepTotalCount: 7,
+        titlePrepJurisdiction: "San Francisco · San Francisco County · CA",
+      })
+    )
+  );
+
+  // Seller updates prep to VERIFIED_READY and links listingId + syncs listing badge
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sellerTitlePreps").doc(prepId).update({
+      listingId: carId,
+      completedItemIds: [
+        "mso_original_chain",
+        "vin_fmvss_safety_label",
+        "federal_odometer_bill_of_sale",
+        "state_initial_title_filing",
+        "state_insurance_binder",
+        "county_inspection_and_tax",
+        "city_municipal_guidelines",
+      ],
+      readinessStatus: "VERIFIED_READY",
+      verifiedCount: 7,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).update({
+      firstTimeMsoTitle: true,
+      titlePrepStatus: "VERIFIED_READY",
+      titlePrepVerifiedCount: 7,
+      titlePrepTotalCount: 7,
+      titlePrepJurisdiction: "San Francisco · San Francisco County · CA",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Non-owner cannot tamper with listing readiness badge
+  await assertFails(
+    bobDb.collection("listings").doc(carId).update({
+      titlePrepStatus: "DRAFT",
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Out-of-state and imported vehicle transfer preps enforce strict ownership and schema validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(4000);
+  const prepId = "prep_outstate_1";
+
+  const validPrepPayload = {
+    userId: ALICE_UID,
+    vehicleTitle: "2022 BMW M3 (TX Out-of-State)",
+    vin: "1HGCR2F83HA012345",
+    transferType: "OUT_OF_STATE",
+    sourceStateOrCountry: "TX",
+    stateCode: "CA",
+    countyName: "San Francisco County",
+    cityName: "San Francisco",
+    completedItemIds: ["outstate_title_surrender", "vin_verification_sal"],
+    verificationNote: "Out of state title and smog check ready",
+    vinInspected: true,
+    emissionsOrEpaCleared: true,
+    readinessStatus: "IN_PROGRESS",
+    verifiedCount: 2,
+    totalCount: 5,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Bob cannot create or read Alice's out-of-state prep
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(prepId).set(validPrepPayload));
+  
+  // Alice successfully creates her out-of-state prep
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(prepId).set(validPrepPayload));
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(prepId).get());
+
+  // Imported vehicle prep validation
+  const importPrepId = "prep_import_1";
+  const validImportPayload = {
+    userId: ALICE_UID,
+    vehicleTitle: "1999 Nissan Skyline GT-R (JDM Import)",
+    vin: "1J4G258W7XY123456",
+    transferType: "IMPORTED",
+    sourceStateOrCountry: "Japan (JDM)",
+    stateCode: "CA",
+    countyName: "Los Angeles County",
+    cityName: "Los Angeles",
+    completedItemIds: ["epa_3520_1", "dot_hs_7", "customs_release_7501"],
+    verificationNote: "EPA & DOT customs clearance documents submitted",
+    vinInspected: true,
+    emissionsOrEpaCleared: true,
+    readinessStatus: "VERIFIED_READY",
+    verifiedCount: 5,
+    totalCount: 5,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(importPrepId).set(validImportPayload));
+
+  // Immutable createdAt must be preserved on update
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(prepId).update({
+      createdAt: pastDate(1000),
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("outStateImportPreps").doc(prepId).update({
+      readinessStatus: "VERIFIED_READY",
+      verifiedCount: 5,
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Firestore optimizations: deterministic missing-doc get, bounded ordered queries, and atomic seller rating batches", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(8000);
+  const carId = "car_opt_1";
+
+  // 1. Setup active listing
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(carId).set(validListingPayload(ALICE_UID))
+  );
+
+  // 2. Deterministic missing-doc get works for participant buyerId suffix, denied for outsider
+  await assertSucceeds(bobDb.collection("conversations").doc(`${carId}_${BOB_UID}`).get());
+  await assertSucceeds(bobDb.collection("transitPasses").doc(`${carId}_${BOB_UID}`).get());
+  await assertSucceeds(bobDb.collection("saleConfirmations").doc(`${carId}_${BOB_UID}`).get());
+  await assertFails(carolDb.collection("conversations").doc(`${carId}_${BOB_UID}`).get());
+  await assertFails(carolDb.collection("transitPasses").doc(`${carId}_${BOB_UID}`).get());
+  await assertFails(carolDb.collection("saleConfirmations").doc(`${carId}_${BOB_UID}`).get());
+
+  // 3. Paginated ordered queries execute cleanly under hardened rules
+  await assertSucceeds(
+    bobDb.collection("listings").where("status", "==", "active").orderBy("createdAt", "desc").limit(20).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").where("sellerId", "==", ALICE_UID).orderBy("createdAt", "desc").limit(20).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").where("participantIds", "array-contains", BOB_UID).orderBy("updatedAt", "desc").limit(25).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("videoCalls")
+      .where("calleeId", "==", BOB_UID)
+      .where("status", "==", "ringing")
+      .orderBy("createdAt", "desc")
+      .limit(5)
+      .get()
+  );
+
+  // 4. Atomic batch: Bob creates review + updates denormalized listing rating summary
+  const reviewId = `${carId}_${BOB_UID}`;
+  const batchCreate = bobDb.batch();
+  batchCreate.set(bobDb.collection("sellerReviews").doc(reviewId), {
+    sellerId: ALICE_UID,
+    listingId: carId,
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    reviewerId: BOB_UID,
+    reviewerName: "Bob B.",
+    rating: 5,
+    comment: "Honest seller and smooth handover.",
+    transactionOutcome: "Purchased",
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batchCreate.update(bobDb.collection("listings").doc(carId), {
+    sellerRatingAvg: 5.0,
+    sellerRatingCount: 1,
+    updatedAt: ts,
+  });
+  await assertSucceeds(batchCreate.commit());
+
+  // 5. Outsider Carol cannot spoof rating summary on Alice's listing without her own review
+  await assertFails(
+    carolDb.collection("listings").doc(carId).update({
+      sellerRatingAvg: 1.0,
+      sellerRatingCount: 999,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 6. Atomic batch delete review + reset listing rating summary succeeds for Bob
+  const batchDelete = bobDb.batch();
+  batchDelete.delete(bobDb.collection("sellerReviews").doc(reviewId));
+  batchDelete.update(bobDb.collection("listings").doc(carId), {
+    sellerRatingAvg: null,
+    sellerRatingCount: 0,
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(batchDelete.commit());
+
+  // 7. Atomic batch creates new conversation + initial opening message in one round trip
+  const convId = `${carId}_${BOB_UID}`;
+  const batchInquiry = bobDb.batch();
+  batchInquiry.set(bobDb.collection("conversations").doc(convId), {
+    listingId: carId,
+    listingTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingPrice: 32900,
+    listingImageKey: "suv",
+    buyerId: BOB_UID,
+    buyerName: "Bob B.",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    lastMessage: "Hi Alice, is the Ioniq 5 still available?",
+    lastSenderId: BOB_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batchInquiry.set(bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_open_1"), {
+    senderId: BOB_UID,
+    senderName: "Bob B.",
+    text: "Hi Alice, is the Ioniq 5 still available?",
+    participantIds: [BOB_UID, ALICE_UID],
+    createdAt: ts,
+  });
+  await assertSucceeds(batchInquiry.commit());
+});
+
+test("Closing rooms enforce creator/participant isolation, schema validation, counterparty sync, and delete lock", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const roomId = "room_ca_ky_101";
+
+  const validRoomPayload = {
+    roomId,
+    roomCode: "CR-CAKY-1010",
+    creatorId: ALICE_UID,
+    buyerId: BOB_UID,
+    sellerId: ALICE_UID,
+    participantIds: [ALICE_UID, BOB_UID],
+    listingId: "car_opt_1",
+    originStateCode: "CA",
+    destinationStateCode: "KY",
+    vehicleTitle: "2022 Dodge Challenger R/T",
+    vin: "2C3CDZBT5NH123456",
+    odometerMiles: 24500,
+    odometerBrand: "ACTUAL",
+    salePriceUsd: 31500,
+    buyerName: "Bob Buyer",
+    sellerName: "Alice Mercer",
+    hasLienholder: false,
+    lienPayoffUsd: 0,
+    paymentMethodName: "CASHIERS_CHECK",
+    completedPaymentIds: ["pay_deposit"],
+    paymentTimestamps: { pay_deposit: "Dec 20, 2026 · 2:10 PM" },
+    completedSignatureIds: ["sig_seller_title"],
+    signatureTimestamps: { sig_seller_title: "Dec 20, 2026 · 2:12 PM" },
+    coSignerRequired: false,
+    coSignerRoleName: "CO_BUYER",
+    coSignerName: "",
+    coSignerContact: "",
+    coSignerStatusName: "NOT_REQUIRED",
+    coSignerTypedSig: "",
+    coSignerApprovalCode: null,
+    coSignerApprovedAt: null,
+    notaryModeName: "MANDATORY_NOTARY",
+    notaryName: "",
+    commissionExpiry: "",
+    witness1Name: "",
+    witness2Name: "",
+    confirmedNotPreSigned: true,
+    completedChecklistIds: ["chk_title_in_hand"],
+    quizAnswers: { q1: 1, q2: 0 },
+    attachedDocSummaries: ["BUYER:GOVT_ID:verified"],
+    completionPercent: 45,
+    remainingSignatures: 3,
+    estimatedMinutesRemaining: 14,
+    billOfSaleGeneratedAt: null,
+    roomStatus: "ACTIVE",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated or outsider Carol cannot create
+  await assertFails(unauthDb.collection("closingRooms").doc(roomId).set(validRoomPayload));
+  await assertFails(carolDb.collection("closingRooms").doc(roomId).set(validRoomPayload));
+
+  // Invalid state code or negative odometer rejected
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("room_bad_state").set({
+      ...validRoomPayload,
+      roomId: "room_bad_state",
+      destinationStateCode: "ZZ",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("room_bad_odo").set({
+      ...validRoomPayload,
+      roomId: "room_bad_odo",
+      odometerMiles: -10,
+    })
+  );
+
+  // Seller Alice creates dual-party closing room with buyer Bob
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).set(validRoomPayload));
+
+  // Outsider Carol cannot get or list; participants Alice and Bob can query their rooms
+  await assertFails(carolDb.collection("closingRooms").doc(roomId).get());
+  await assertFails(carolDb.collection("closingRooms").get());
+  await assertSucceeds(
+    bobDb.collection("closingRooms").where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("closingRooms").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+
+  // Buyer Bob signs & updates quiz/progress + records Bill of Sale generation
+  await assertSucceeds(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      completedSignatureIds: ["sig_seller_title", "sig_buyer_odometer"],
+      signatureTimestamps: {
+        sig_seller_title: "Dec 20, 2026 · 2:12 PM",
+        sig_buyer_odometer: "Dec 20, 2026 · 2:20 PM",
+      },
+      completionPercent: 85,
+      remainingSignatures: 1,
+      estimatedMinutesRemaining: 4,
+      billOfSaleGeneratedAt: "Dec 20, 2026 · 2:21 PM",
+      roomStatus: "READY_TO_CLOSE",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Full wizard sync update (35+ mutable keys at once, matching ClosingRoomRepository.saveClosingRoom)
+  await assertSucceeds(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      listingId: "car_opt_1",
+      originStateCode: "CA",
+      destinationStateCode: "KY",
+      vehicleTitle: "2022 Dodge Challenger R/T Scat Pack",
+      vin: "2C3CDZBT5NH123456",
+      odometerMiles: 24610,
+      odometerBrand: "ACTUAL",
+      salePriceUsd: 31900,
+      buyerName: "Bob Buyer",
+      sellerName: "Alice Mercer",
+      hasLienholder: true,
+      lienPayoffUsd: 4200,
+      paymentMethodName: "ESCROW",
+      completedPaymentIds: ["pay_deposit", "pay_balance"],
+      paymentTimestamps: { pay_deposit: "2:10 PM", pay_balance: "2:30 PM" },
+      completedSignatureIds: ["sig_seller_title", "sig_buyer_odometer"],
+      signatureTimestamps: { sig_seller_title: "2:12 PM", sig_buyer_odometer: "2:20 PM" },
+      coSignerRequired: true,
+      coSignerRoleName: "GUARANTOR",
+      coSignerName: "Taylor Co",
+      coSignerContact: "555-0199",
+      coSignerStatusName: "SIGNED_APPROVED",
+      coSignerTypedSig: "/s/ Taylor Co",
+      coSignerApprovalCode: "ESIGN-8821",
+      coSignerApprovedAt: "Dec 20, 2026 · 2:25 PM",
+      notaryModeName: "MANDATORY_NOTARY",
+      notaryName: "Jane Notary",
+      commissionExpiry: "2028-09-30",
+      witness1Name: "",
+      witness2Name: "",
+      confirmedNotPreSigned: true,
+      completedChecklistIds: ["chk_title_in_hand", "chk_odometer"],
+      quizAnswers: { q1: 1, q2: 0, q3: 2 },
+      attachedDocSummaries: ["BUYER:GOVT_ID:verified", "COSIGNER:GOVT_ID:verified"],
+      completionPercent: 95,
+      remainingSignatures: 0,
+      estimatedMinutesRemaining: 1,
+      billOfSaleGeneratedAt: "Dec 20, 2026 · 2:31 PM",
+      roomStatus: "READY_TO_CLOSE",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Counterparty Bob cannot tamper with participantIds or immutable roomCode/creatorId
+  await assertFails(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      participantIds: [BOB_UID, CAROL_UID],
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      creatorId: BOB_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Non-creator Bob cannot delete; creator Alice can delete
+  await assertFails(bobDb.collection("closingRooms").doc(roomId).delete());
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).delete());
+});
+
+test("Auctions enforce seller host lock, non-seller increment bidding, RSVP, and accept-to-closing handoff", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const auctionId = "auction_civic_si_101";
+  const nowMs = Date.now();
+
+  const validAuctionPayload = {
+    auctionId,
+    listingId: "car_civic_1",
+    sellerId: ALICE_UID,
+    sellerName: "Alice Mercer",
+    sellerVerified: true,
+    vehicleTitle: "2023 Honda Civic Si",
+    vehicleYear: 2023,
+    vehicleImageKey: "sedan",
+    vehiclePrice: 29500,
+    vehicleMileage: 12000,
+    vehicleCity: "San Francisco, CA",
+    startingBidUsd: 24000,
+    reservePriceUsd: 27000,
+    currentHighBidUsd: 24000,
+    totalBidsCount: 0,
+    auctionType: "IN_PERSON_MEETUP",
+    status: "LIVE",
+    startTimeMillis: nowMs - 3600000,
+    endTimeMillis: nowMs + 7200000,
+    antiSnipingWindowSeconds: 120,
+    bidIncrementUsd: 250,
+    venueName: "Marina Lot",
+    venueAddress: "100 Marina Blvd",
+    eventDateLabel: "Today 3:00 PM",
+    attendees: [],
+    bids: [],
+    note: "6-speed manual, clean title.",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated or spoofed seller cannot host auction
+  await assertFails(unauthDb.collection("auctions").doc(auctionId).set(validAuctionPayload));
+  await assertFails(bobDb.collection("auctions").doc(auctionId).set(validAuctionPayload));
+
+  // Seller Alice hosts auction
+  await assertSucceeds(aliceDb.collection("auctions").doc(auctionId).set(validAuctionPayload));
+
+  // Seller Alice cannot shill-bid on her own auction
+  await assertFails(
+    aliceDb.collection("auctions").doc(auctionId).update({
+      currentHighBidUsd: 24500,
+      highBidderId: ALICE_UID,
+      highBidderName: "Alice Mercer",
+      totalBidsCount: 1,
+      endTimeMillis: validAuctionPayload.endTimeMillis,
+      bids: [{
+        bidId: "bid_shill",
+        auctionId,
+        bidderId: ALICE_UID,
+        bidderName: "Alice Mercer",
+        amountUsd: 24500,
+        timestampMillis: nowMs,
+        paddleNumber: null,
+        isOnline: true,
+        isAutoProxy: false,
+      }],
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Bob places valid opening bid (>= startingBidUsd)
+  await assertSucceeds(
+    bobDb.collection("auctions").doc(auctionId).update({
+      currentHighBidUsd: 24000,
+      highBidderId: BOB_UID,
+      highBidderName: "Bob Buyer",
+      totalBidsCount: 1,
+      endTimeMillis: validAuctionPayload.endTimeMillis,
+      bids: [{
+        bidId: "bid_bob_1",
+        auctionId,
+        bidderId: BOB_UID,
+        bidderName: "Bob Buyer",
+        amountUsd: 24000,
+        timestampMillis: nowMs,
+        paddleNumber: null,
+        isOnline: true,
+        isAutoProxy: false,
+      }],
+      updatedAt: pastDate(1800),
+    })
+  );
+
+  // Carol cannot underbid below currentHighBid + bidIncrement (24250)
+  await assertFails(
+    carolDb.collection("auctions").doc(auctionId).update({
+      currentHighBidUsd: 24100,
+      highBidderId: CAROL_UID,
+      highBidderName: "Carol Buyer",
+      totalBidsCount: 2,
+      endTimeMillis: validAuctionPayload.endTimeMillis,
+      bids: [{
+        bidId: "bid_carol_low",
+        auctionId,
+        bidderId: CAROL_UID,
+        bidderName: "Carol Buyer",
+        amountUsd: 24100,
+        timestampMillis: nowMs,
+        paddleNumber: null,
+        isOnline: true,
+        isAutoProxy: false,
+      }],
+      updatedAt: pastDate(1500),
+    })
+  );
+
+  // Carol places valid auto-proxy bid beating increment (24500)
+  await assertSucceeds(
+    carolDb.collection("auctions").doc(auctionId).update({
+      currentHighBidUsd: 24500,
+      highBidderId: CAROL_UID,
+      highBidderName: "Carol Buyer",
+      totalBidsCount: 2,
+      endTimeMillis: validAuctionPayload.endTimeMillis + 60000,
+      bids: [{
+        bidId: "bid_carol_2",
+        auctionId,
+        bidderId: CAROL_UID,
+        bidderName: "Carol Buyer",
+        amountUsd: 24500,
+        timestampMillis: nowMs,
+        paddleNumber: null,
+        isOnline: true,
+        isAutoProxy: true,
+      }],
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Bob RSVPs to meetup
+  await assertSucceeds(
+    bobDb.collection("auctions").doc(auctionId).update({
+      attendees: [{
+        userId: BOB_UID,
+        displayName: "Bob Buyer",
+        paddleNumber: 101,
+        rsvpTimestampMillis: nowMs,
+        isCheckedIn: true,
+      }],
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Non-winning Bob cannot hijack closing handoff; seller Alice accepts Carol's bid into closing room
+  await assertFails(
+    bobDb.collection("auctions").doc(auctionId).update({
+      status: "ACCEPTED_TO_CLOSING",
+      closingRoomId: "room_auc_hijack",
+      acceptedBidUsd: 24500,
+      acceptedAtMillis: nowMs,
+      winningBuyerId: BOB_UID,
+      winningBuyerName: "Bob Buyer",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("auctions").doc(auctionId).update({
+      status: "ACCEPTED_TO_CLOSING",
+      closingRoomId: `room_auc_${auctionId}`,
+      acceptedBidUsd: 24500,
+      acceptedAtMillis: nowMs,
+      winningBuyerId: CAROL_UID,
+      winningBuyerName: "Carol Buyer",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Once ACCEPTED_TO_CLOSING, no further live bids or deletes allowed
+  await assertFails(
+    bobDb.collection("auctions").doc(auctionId).update({
+      currentHighBidUsd: 26000,
+      highBidderId: BOB_UID,
+      highBidderName: "Bob Buyer",
+      totalBidsCount: 3,
+      endTimeMillis: validAuctionPayload.endTimeMillis + 60000,
+      bids: [],
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(aliceDb.collection("auctions").doc(auctionId).delete());
+});
+
+test("Auction proxy bids enforce strict owner-only ceiling privacy", async () => {
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(3000);
+  const auctionId = "auction_civic_si_101";
+
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("auctionProxyBids").doc(auctionId).set({
+      userId: BOB_UID,
+      auctionId,
+      bidderName: "Bob Buyer",
+      maxBidUsd: 28500,
+      enabled: true,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner Bob can read and update; Seller Alice and Carol cannot read or write Bob's ceiling
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).collection("auctionProxyBids").doc(auctionId).get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("auctionProxyBids").doc(auctionId).get()
+  );
+  await assertFails(
+    carolDb.collection("users").doc(BOB_UID).collection("auctionProxyBids").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).collection("auctionProxyBids").doc("bad_proxy").set({
+      userId: BOB_UID,
+      auctionId: "bad_proxy",
+      bidderName: "Bob Buyer",
+      maxBidUsd: 50,
+      enabled: true,
+      updatedAt: ts,
+    })
+  );
+});
+
+test("Closing rooms support Get Now Pay Later promissory note schedule, down payment, and agreement code updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(1000);
+  const roomId = "room_gnpl_test_1";
+
+  const validGnplPayload = {
+    roomId: roomId,
+    roomCode: "CR-CAKY-7701",
+    creatorId: ALICE_UID,
+    buyerId: BOB_UID,
+    sellerId: ALICE_UID,
+    participantIds: [ALICE_UID, BOB_UID],
+    listingId: "car_gnpl_1",
+    originStateCode: "CA",
+    destinationStateCode: "KY",
+    vehicleTitle: "2023 Tesla Model Y Long Range",
+    vin: "7SAYGDEE8PF123456",
+    odometerMiles: 18500,
+    odometerBrand: "ACTUAL",
+    salePriceUsd: 36000,
+    buyerName: "Bob Buyer",
+    sellerName: "Alice Mercer",
+    hasLienholder: false,
+    lienPayoffUsd: 0,
+    paymentMethodName: "ESCROW",
+    completedPaymentIds: ["pm_down_payment"],
+    paymentTimestamps: { pm_down_payment: "Dec 20, 2026 · 3:00 PM" },
+    completedSignatureIds: ["sig_seller_assignment"],
+    signatureTimestamps: { sig_seller_assignment: "Dec 20, 2026 · 3:05 PM" },
+    coSignerRequired: false,
+    coSignerRoleName: "CO_BUYER",
+    coSignerName: "",
+    coSignerContact: "",
+    coSignerStatusName: "NOT_REQUIRED",
+    coSignerTypedSig: "",
+    coSignerApprovalCode: null,
+    coSignerApprovedAt: null,
+    notaryModeName: "NOT_REQUIRED",
+    notaryName: "",
+    commissionExpiry: "",
+    witness1Name: "",
+    witness2Name: "",
+    confirmedNotPreSigned: true,
+    completedChecklistIds: ["chk_title"],
+    quizAnswers: { q1: 1 },
+    attachedDocSummaries: ["BUYER:GOVT_ID:verified"],
+    payLaterEnabled: true,
+    payLaterDownPaymentUsd: 6000,
+    payLaterFinancedAmountUsd: 30000,
+    payLaterTermMonths: 36,
+    payLaterCadence: "Monthly",
+    payLaterInstallmentAmountUsd: 834,
+    payLaterTotalInstallments: 36,
+    payLaterCureGraceDays: 7,
+    payLaterNoteAgreementCode: null,
+    completionPercent: 50,
+    remainingSignatures: 1,
+    estimatedMinutesRemaining: 10,
+    billOfSaleGeneratedAt: null,
+    roomStatus: "ACTIVE",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Term > 84 months rejected
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("bad_term").set({
+      ...validGnplPayload,
+      roomId: "bad_term",
+      payLaterTermMonths: 96,
+    })
+  );
+
+  // Financed amount > sale price rejected
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("bad_financed").set({
+      ...validGnplPayload,
+      roomId: "bad_financed",
+      payLaterFinancedAmountUsd: 40000,
+    })
+  );
+
+  // Invalid cadence rejected
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("bad_cadence").set({
+      ...validGnplPayload,
+      roomId: "bad_cadence",
+      payLaterCadence: "Daily",
+    })
+  );
+
+  // Valid GNPL room creation succeeds
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).set(validGnplPayload));
+
+  // Buyer Bob updates completed milestones and attaches agreement code
+  await assertSucceeds(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      completedPaymentIds: ["pm_down_payment", "pm_inst_1"],
+      paymentTimestamps: {
+        pm_down_payment: "Dec 20, 2026 · 3:00 PM",
+        pm_inst_1: "Dec 20, 2026 · 3:30 PM",
+      },
+      payLaterNoteAgreementCode: "PN-CAKY-7701",
+      completionPercent: 65,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Outsider Carol cannot view room
+  await assertFails(carolDb.collection("closingRooms").doc(roomId).get());
+
+  // Cleanup
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).delete());
+});
+
+
+
+
+
+
+
+
+

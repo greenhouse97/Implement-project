@@ -1,0 +1,1042 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated buyer/seller profile and notification preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "Public display name shown on listings and messages." },
+        "email": { "type": "string", "description": "Private user email isolated to owner reads." },
+        "city": { "type": "string", "description": "User's home city or neighborhood label." },
+        "bio": { "type": "string", "description": "Short seller/buyer bio." },
+        "preferredRadiusMiles": { "type": "integer", "description": "Default location search radius in miles." },
+        "notifyMessages": { "type": "boolean", "description": "Whether new message notifications are enabled." },
+        "notifySavedSearches": { "type": "boolean", "description": "Whether saved search alert notifications are enabled." },
+        "verifiedSeller": { "type": "boolean", "description": "Whether seller completed driver's license verification." },
+        "verifiedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when seller verification completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "city",
+        "preferredRadiusMiles",
+        "notifyMessages",
+        "notifySavedSearches",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteListing": {
+      "title": "FavoriteListing",
+      "description": "User's saved favorite car listing snapshot.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Referenced car listing document ID." },
+        "title": { "type": "string", "description": "Car listing title." },
+        "price": { "type": "integer", "description": "Car listing price in USD." },
+        "year": { "type": "integer", "description": "Model year." },
+        "mileage": { "type": "integer", "description": "Odometer mileage." },
+        "city": { "type": "string", "description": "Listing city label." },
+        "latitude": { "type": "number", "description": "Listing latitude." },
+        "longitude": { "type": "number", "description": "Listing longitude." },
+        "imageKey": { "type": "string", "description": "Fallback bundled image key." },
+        "photoBase64": { "type": "string", "description": "Deprecated legacy optional thumbnail; omitted on new writes to avoid duplicating listing photos." },
+        "sellerId": { "type": "string", "description": "Seller UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when favorited." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "listingId",
+        "title",
+        "price",
+        "year",
+        "mileage",
+        "city",
+        "latitude",
+        "longitude",
+        "imageKey",
+        "sellerId",
+        "sellerName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "User's recently viewed car listing entry.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Viewed listing document ID." },
+        "title": { "type": "string", "description": "Car listing title." },
+        "price": { "type": "integer", "description": "Price in USD." },
+        "year": { "type": "integer", "description": "Model year." },
+        "mileage": { "type": "integer", "description": "Mileage." },
+        "city": { "type": "string", "description": "Listing city label." },
+        "imageKey": { "type": "string", "description": "Bundled image key." },
+        "photoBase64": { "type": "string", "description": "Deprecated legacy optional thumbnail; omitted on new writes to avoid duplicating listing photos." },
+        "sellerId": { "type": "string", "description": "Seller UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "viewedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest view." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of first view." }
+      },
+      "required": [
+        "listingId",
+        "title",
+        "price",
+        "year",
+        "mileage",
+        "city",
+        "imageKey",
+        "sellerId",
+        "sellerName",
+        "viewedAt",
+        "createdAt"
+      ]
+    },
+    "SavedSearch": {
+      "title": "SavedSearch",
+      "description": "User's saved location and vehicle alert criteria.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "label": { "type": "string", "description": "Human-readable alert label." },
+        "locationLabel": { "type": "string", "description": "City or area label for the saved search." },
+        "make": { "type": "string", "description": "Optional vehicle make filter." },
+        "model": { "type": "string", "description": "Optional vehicle model filter." },
+        "keyword": { "type": "string", "description": "Make/model search keyword." },
+        "bodyType": {
+          "type": "string",
+          "enum": ["All", "Sedan", "SUV", "Coupe", "Hatchback", "Truck", "EV"],
+          "description": "Filtered vehicle body type."
+        },
+        "minPrice": { "type": "integer", "description": "Optional minimum price threshold in USD." },
+        "maxPrice": { "type": "integer", "description": "Maximum price threshold in USD." },
+        "maxMileage": { "type": "integer", "description": "Optional maximum mileage threshold." },
+        "transmission": {
+          "type": "string",
+          "enum": ["Automatic", "Manual"],
+          "description": "Optional transmission type filter."
+        },
+        "fuelType": {
+          "type": "string",
+          "enum": ["Gasoline", "Hybrid", "Electric", "Diesel"],
+          "description": "Optional fuel type filter."
+        },
+        "drivetrain": {
+          "type": "string",
+          "enum": ["FWD", "RWD", "AWD", "4WD"],
+          "description": "Optional drivetrain filter."
+        },
+        "minMpg": { "type": "integer", "description": "Optional minimum combined fuel efficiency (MPG/MPGe)." },
+        "radiusMiles": { "type": "integer", "description": "Search radius in miles." },
+        "centerLat": { "type": "number", "description": "Center latitude for location filter." },
+        "centerLng": { "type": "number", "description": "Center longitude for location filter." },
+        "alertsEnabled": { "type": "boolean", "description": "Whether notifications are active for this search." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "userId",
+        "label",
+        "keyword",
+        "bodyType",
+        "maxPrice",
+        "radiusMiles",
+        "centerLat",
+        "centerLng",
+        "alertsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecentSearch": {
+      "title": "RecentSearch",
+      "description": "User's recently executed search query stored for quick access.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner UID." },
+        "query": { "type": "string", "description": "Search query string entered by user." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of first search." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of most recent search." }
+      },
+      "required": ["userId", "query", "createdAt", "updatedAt"]
+    },
+    "CarListing": {
+      "title": "CarListing",
+      "description": "Public local car-for-sale marketplace listing.",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "description": "Authenticated seller UID." },
+        "sellerName": { "type": "string", "description": "Public seller display name." },
+        "sellerVerified": { "type": "boolean", "description": "Whether the seller has a confirmed Verified badge." },
+        "sellerRatingAvg": { "type": "number", "description": "Denormalized seller average star rating (1.0 to 5.0) synced when reviews change." },
+        "sellerRatingCount": { "type": "integer", "description": "Denormalized count of seller reviews synced when reviews change." },
+        "title": { "type": "string", "description": "Headline listing title." },
+        "make": { "type": "string", "description": "Vehicle manufacturer." },
+        "model": { "type": "string", "description": "Vehicle model." },
+        "year": { "type": "integer", "description": "Model year." },
+        "price": { "type": "integer", "description": "Asking price in USD." },
+        "mileage": { "type": "integer", "description": "Mileage." },
+        "bodyType": {
+          "type": "string",
+          "enum": ["Sedan", "SUV", "Coupe", "Hatchback", "Truck", "EV"],
+          "description": "Body style."
+        },
+        "fuelType": {
+          "type": "string",
+          "enum": ["Gasoline", "Hybrid", "Electric", "Diesel"],
+          "description": "Fuel or powertrain type."
+        },
+        "transmission": {
+          "type": "string",
+          "enum": ["Automatic", "Manual"],
+          "description": "Transmission type."
+        },
+        "drivetrain": {
+          "type": "string",
+          "enum": ["FWD", "RWD", "AWD", "4WD"],
+          "description": "Optional vehicle drivetrain configuration."
+        },
+        "mpgCombined": {
+          "type": "integer",
+          "description": "Optional combined fuel efficiency rating in MPG or MPGe."
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Excellent", "Good", "Fair"],
+          "description": "Vehicle condition."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["Black", "White", "Silver", "Gray", "Blue", "Red", "Green", "Other"],
+          "description": "Optional exterior vehicle color."
+        },
+        "city": { "type": "string", "description": "Neighborhood or city location." },
+        "latitude": { "type": "number", "description": "Listing latitude." },
+        "longitude": { "type": "number", "description": "Listing longitude." },
+        "description": { "type": "string", "description": "Seller notes and vehicle condition details." },
+        "imageKey": { "type": "string", "description": "Bundled visual fallback key." },
+        "photoBase64": { "type": "string", "description": "Optional user-picked JPEG base64 photo." },
+        "vin": { "type": "string", "description": "Optional 17-character Vehicle Identification Number." },
+        "acceptedPaymentMethods": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Seller-accepted offline/meetup payment methods."
+        },
+        "installmentCadences": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional seller-preferred private installment schedule cadences (Weekly, Every 2 Weeks, Monthly)."
+        },
+        "allowZeroDepositPlan": {
+          "type": "boolean",
+          "description": "Whether seller is open to negotiating a $0 deposit private payment arrangement."
+        },
+        "gigWorkEligible": {
+          "type": "boolean",
+          "description": "Whether seller authorizes third-party rideshare, food delivery, or courier use."
+        },
+        "gigPlatforms": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Authorized third-party gig platforms (Rideshare, Food Delivery, Package Courier)."
+        },
+        "allowRentToOwnZeroDown": {
+          "type": "boolean",
+          "description": "Whether seller accepts $0-down weekly or biweekly rent-to-own proposals."
+        },
+        "firstTimeMsoTitle": {
+          "type": "boolean",
+          "description": "Whether this listing is a new MSO or first-time titled vehicle with seller legal readiness tracking."
+        },
+        "titlePrepStatus": {
+          "type": "string",
+          "enum": ["DRAFT", "IN_PROGRESS", "VERIFIED_READY"],
+          "description": "Seller's cloud-saved first-time MSO title and registration readiness status."
+        },
+        "titlePrepVerifiedCount": {
+          "type": "integer",
+          "description": "Number of completed first-time title legal checklist items."
+        },
+        "titlePrepTotalCount": {
+          "type": "integer",
+          "description": "Total required first-time title legal checklist items for the selected jurisdiction."
+        },
+        "titlePrepJurisdiction": {
+          "type": "string",
+          "description": "City, county, and state jurisdiction label for the seller's title readiness checklist."
+        },
+        "status": { "type": "string", "enum": ["active", "sold"], "description": "Listing availability status." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "sellerId",
+        "sellerName",
+        "title",
+        "make",
+        "model",
+        "year",
+        "price",
+        "mileage",
+        "bodyType",
+        "fuelType",
+        "transmission",
+        "condition",
+        "city",
+        "latitude",
+        "longitude",
+        "description",
+        "imageKey",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct buyer-to-seller messaging thread for a specific listing.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Car listing document ID." },
+        "listingTitle": { "type": "string", "description": "Denormalized car title." },
+        "listingPrice": { "type": "integer", "description": "Denormalized car price." },
+        "listingImageKey": { "type": "string", "description": "Denormalized car image key." },
+        "buyerId": { "type": "string", "description": "Buyer UID." },
+        "buyerName": { "type": "string", "description": "Buyer display name." },
+        "sellerId": { "type": "string", "description": "Seller UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "participantIds": { "type": "array", "description": "Two-element [buyerId, sellerId] participant array." },
+        "lastMessage": { "type": "string", "description": "Preview of latest message." },
+        "lastSenderId": { "type": "string", "description": "UID of latest message sender." },
+        "inquiryStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"],
+          "description": "Seller inquiry approval state (starts pending on buyer inquiry)."
+        },
+        "declineReason": { "type": "string", "description": "Optional brief reason provided when seller declines an inquiry." },
+        "inquiryRespondedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when seller accepted or declined the inquiry." },
+        "sellerPhoneShared": { "type": "boolean", "description": "Always false initially; true only if seller explicitly shares a meetup number after accepting." },
+        "sellerSharedPhone": { "type": "string", "description": "Optional seller contact phone revealed only after inquiry acceptance." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of thread start." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest message." }
+      },
+      "required": [
+        "listingId",
+        "listingTitle",
+        "listingPrice",
+        "listingImageKey",
+        "buyerId",
+        "buyerName",
+        "sellerId",
+        "sellerName",
+        "participantIds",
+        "lastMessage",
+        "lastSenderId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a direct seller conversation.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "UID of message author." },
+        "senderName": { "type": "string", "description": "Display name of message author." },
+        "text": { "type": "string", "description": "Message body text." },
+        "participantIds": { "type": "array", "description": "Denormalized [buyerId, sellerId] array for rule isolation." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of message send." }
+      },
+      "required": [
+        "senderId",
+        "senderName",
+        "text",
+        "participantIds",
+        "createdAt"
+      ]
+    },
+    "SellerReview": {
+      "title": "SellerReview",
+      "description": "Buyer star rating and review of a seller from a listing transaction or interaction.",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "description": "Seller UID being reviewed." },
+        "listingId": { "type": "string", "description": "Associated car listing ID." },
+        "listingTitle": { "type": "string", "description": "Title of the associated vehicle." },
+        "reviewerId": { "type": "string", "description": "Author buyer UID." },
+        "reviewerName": { "type": "string", "description": "Public display name of reviewer." },
+        "rating": { "type": "integer", "description": "Star rating from 1 to 5." },
+        "comment": { "type": "string", "description": "Written review feedback." },
+        "transactionOutcome": {
+          "type": "string",
+          "enum": ["Purchased", "Test Drive", "Inspection & Chat"],
+          "description": "Type of buyer-seller interaction reviewed."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of initial review." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": [
+        "sellerId",
+        "listingId",
+        "listingTitle",
+        "reviewerId",
+        "reviewerName",
+        "rating",
+        "comment",
+        "transactionOutcome",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Message inside a user's live support chat session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner user UID." },
+        "role": {
+          "type": "string",
+          "enum": ["user", "support"],
+          "description": "Message author role (user or live support)."
+        },
+        "text": { "type": "string", "description": "Message text content." },
+        "topic": { "type": "string", "description": "Optional support topic tag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when message was recorded." }
+      },
+      "required": ["userId", "role", "text", "createdAt"]
+    },
+    "VideoCallSession": {
+      "title": "VideoCallSession",
+      "description": "Real-time WebRTC signaling session for buyer-seller video calls.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Referenced car listing document ID." },
+        "listingTitle": { "type": "string", "description": "Referenced vehicle title." },
+        "listingPrice": { "type": "integer", "description": "Referenced vehicle asking price in USD." },
+        "callerId": { "type": "string", "description": "Firebase Auth UID of the call initiator." },
+        "callerName": { "type": "string", "description": "Display name of the caller." },
+        "calleeId": { "type": "string", "description": "Firebase Auth UID of the call recipient." },
+        "calleeName": { "type": "string", "description": "Display name of the recipient." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Ordered participant UIDs [callerId, calleeId]."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "connected", "ended", "declined"],
+          "description": "Current lifecycle status of the video call."
+        },
+        "offerSdp": { "type": "string", "description": "WebRTC SDP offer payload." },
+        "offerType": { "type": "string", "description": "WebRTC offer type." },
+        "answerSdp": { "type": "string", "description": "WebRTC SDP answer payload." },
+        "answerType": { "type": "string", "description": "WebRTC answer type." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when call began." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": [
+        "listingId",
+        "listingTitle",
+        "listingPrice",
+        "callerId",
+        "callerName",
+        "calleeId",
+        "calleeName",
+        "participantIds",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "IceCandidateSignal": {
+      "title": "IceCandidateSignal",
+      "description": "WebRTC ICE candidate trickle payload inside a video call.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "Sender UID." },
+        "sdpMid": { "type": "string", "description": "SDP media stream identifier." },
+        "sdpMLineIndex": { "type": "integer", "description": "Media line index." },
+        "candidate": { "type": "string", "description": "Serialized ICE candidate string." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Denormalized participant UIDs from parent call."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of candidate creation." }
+      },
+      "required": ["senderId", "sdpMid", "sdpMLineIndex", "candidate", "participantIds", "createdAt"]
+    },
+    "VerifiedSellerStatus": {
+      "title": "VerifiedSellerStatus",
+      "description": "Public non-PII seller verification badge state (no driver's license photo or PII stored).",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "description": "Verified seller Firebase Auth UID." },
+        "verified": { "type": "boolean", "description": "True when seller driver's license check succeeded." },
+        "verifiedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of verification." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": ["sellerId", "verified", "verifiedAt", "updatedAt"]
+    },
+    "TransitInsurancePass": {
+      "title": "TransitInsurancePass",
+      "description": "Temporary one-time vehicle transit coverage estimate and dual-confirmed delivery handoff certificate.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Referenced car listing ID." },
+        "listingTitle": { "type": "string", "description": "Referenced car title." },
+        "listingPrice": { "type": "integer", "description": "Referenced car asking price in USD." },
+        "listingYear": { "type": "integer", "description": "Vehicle model year." },
+        "listingVin": { "type": "string", "description": "Optional vehicle VIN." },
+        "buyerId": { "type": "string", "description": "Buyer Firebase Auth UID." },
+        "buyerName": { "type": "string", "description": "Buyer display name." },
+        "sellerId": { "type": "string", "description": "Seller Firebase Auth UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Ordered [buyerId, sellerId] array for participant isolation."
+        },
+        "durationKey": { "type": "string", "enum": ["24H", "3D", "7D"], "description": "Temporary coverage duration key." },
+        "coverageTier": { "type": "string", "enum": ["BASIC", "FULL"], "description": "Coverage tier key." },
+        "estimatedPremiumUsd": { "type": "integer", "description": "Estimated one-time premium in USD." },
+        "deductibleUsd": { "type": "integer", "description": "Selected deductible in USD (0 or 500)." },
+        "liabilityLimitLabel": { "type": "string", "description": "Human-readable coverage limits label." },
+        "deliveryMethod": { "type": "string", "enum": ["IN_PERSON", "CARRIER_TRANSPORT"], "description": "Vehicle handoff method." },
+        "handoffCity": { "type": "string", "description": "City or meetup location for handoff." },
+        "handoffNotes": { "type": "string", "description": "Optional delivery schedule or meetup notes." },
+        "status": {
+          "type": "string",
+          "enum": ["pending_seller", "pending_buyer", "issued", "cancelled"],
+          "description": "Dual-party confirmation and certificate lifecycle status."
+        },
+        "buyerConfirmed": { "type": "boolean", "description": "True when buyer confirmed current terms." },
+        "sellerConfirmed": { "type": "boolean", "description": "True when seller confirmed current terms." },
+        "certificateCode": { "type": "string", "description": "Unique issued digital pass serial code." },
+        "issuedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when pass was issued." },
+        "expiresAt": { "type": "string", "format": "date-time", "description": "Expiration timestamp for the temporary transit pass." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of proposal creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "listingId", "listingTitle", "listingPrice", "listingYear",
+        "buyerId", "buyerName", "sellerId", "sellerName", "participantIds",
+        "durationKey", "coverageTier", "estimatedPremiumUsd", "deductibleUsd",
+        "liabilityLimitLabel", "deliveryMethod", "handoffCity",
+        "status", "buyerConfirmed", "sellerConfirmed", "createdAt", "updatedAt"
+      ]
+    },
+    "VehicleSaleConfirmation": {
+      "title": "VehicleSaleConfirmation",
+      "description": "Dual-party buyer and seller vehicle sale confirmation state and digital bill-of-sale certificate.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Referenced car listing document ID." },
+        "listingTitle": { "type": "string", "description": "Vehicle title at time of sale confirmation." },
+        "listingMake": { "type": "string", "description": "Vehicle manufacturer." },
+        "listingModel": { "type": "string", "description": "Vehicle model." },
+        "listingYear": { "type": "integer", "description": "Vehicle model year." },
+        "listingMileage": { "type": "integer", "description": "Vehicle odometer mileage." },
+        "listingVin": { "type": "string", "description": "Optional 17-character VIN." },
+        "agreedPriceUsd": { "type": "integer", "description": "Agreed final vehicle sale price in USD." },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["Cash", "Cashier's Check", "Checking / ACH (At Bank)", "Bank Wire", "Certified Escrow", "Pre-Approved Loan", "Debit / Card"],
+          "description": "Payment method coordinated between buyer and seller."
+        },
+        "buyerId": { "type": "string", "description": "Buyer Firebase Auth UID." },
+        "buyerName": { "type": "string", "description": "Buyer display name." },
+        "sellerId": { "type": "string", "description": "Seller Firebase Auth UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Ordered [buyerId, sellerId] array for participant isolation."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_seller", "pending_buyer", "completed", "cancelled"],
+          "description": "Dual-party sale confirmation status."
+        },
+        "buyerConfirmed": { "type": "boolean", "description": "True when buyer confirmed the sale." },
+        "sellerConfirmed": { "type": "boolean", "description": "True when seller confirmed the sale." },
+        "certificateCode": { "type": "string", "description": "Generated digital sale certificate serial code." },
+        "buyerConfirmedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of buyer confirmation." },
+        "sellerConfirmedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of seller confirmation." },
+        "finalizedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when dual-party sale completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of initial confirmation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": [
+        "listingId", "listingTitle", "listingMake", "listingModel", "listingYear", "listingMileage",
+        "agreedPriceUsd", "paymentMethod", "buyerId", "buyerName", "sellerId", "sellerName",
+        "participantIds", "status", "buyerConfirmed", "sellerConfirmed", "createdAt", "updatedAt"
+      ]
+    },
+    "VehicleServiceRecord": {
+      "title": "VehicleServiceRecord",
+      "description": "Seller-attached maintenance and service history entry for a vehicle listing, with optional receipt photo.",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Parent car listing document ID." },
+        "sellerId": { "type": "string", "description": "Seller Firebase Auth UID who owns the listing." },
+        "category": {
+          "type": "string",
+          "enum": ["Oil & Filter", "Tires & Alignment", "Brakes", "Battery & Electrical", "Fluids & Transmission", "Inspection", "Repair", "Other"],
+          "description": "Maintenance category."
+        },
+        "title": { "type": "string", "description": "Summary title of service performed." },
+        "serviceDateEpochMs": { "type": "integer", "description": "Epoch milliseconds of service date." },
+        "mileageAtService": { "type": "integer", "description": "Vehicle odometer mileage when service occurred." },
+        "providerName": { "type": "string", "description": "Service shop or DIY label." },
+        "costUsd": { "type": "integer", "description": "Optional service cost in USD." },
+        "notes": { "type": "string", "description": "Optional service details or parts replaced." },
+        "receiptPhotoBase64": { "type": "string", "description": "Optional compressed JPEG base64 receipt photo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "listingId", "sellerId", "category", "title", "serviceDateEpochMs",
+        "mileageAtService", "providerName", "createdAt", "updatedAt"
+      ]
+    },
+    "GarageVehicle": {
+      "title": "GarageVehicle",
+      "description": "Buyer-owned purchased vehicle tracked in Profile My Garage for odometer and maintenance scheduling.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Buyer owner UID." },
+        "listingId": { "type": "string", "description": "Purchased car listing ID." },
+        "vehicleTitle": { "type": "string", "description": "Display vehicle title." },
+        "make": { "type": "string", "description": "Vehicle manufacturer." },
+        "model": { "type": "string", "description": "Vehicle model." },
+        "year": { "type": "integer", "description": "Model year." },
+        "fuelType": { "type": "string", "enum": ["Gasoline", "Hybrid", "Electric", "Diesel"], "description": "Powertrain type." },
+        "vin": { "type": "string", "description": "Optional 17-character VIN." },
+        "purchasePriceUsd": { "type": "integer", "description": "Agreed purchase price in USD." },
+        "purchaseMileage": { "type": "integer", "description": "Odometer mileage at purchase." },
+        "currentMileage": { "type": "integer", "description": "Latest buyer-reported odometer mileage." },
+        "lastOdometerUpdateEpochMs": { "type": "integer", "description": "Epoch ms of last odometer update." },
+        "imageKey": { "type": "string", "description": "Fallback car visual key." },
+        "photoBase64": { "type": "string", "description": "Optional vehicle thumbnail." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "userId", "listingId", "vehicleTitle", "make", "model", "year", "fuelType",
+        "purchasePriceUsd", "purchaseMileage", "currentMileage",
+        "lastOdometerUpdateEpochMs", "imageKey", "createdAt", "updatedAt"
+      ]
+    },
+    "MaintenanceMilestone": {
+      "title": "MaintenanceMilestone",
+      "description": "Buyer upcoming maintenance milestone (smart OEM interval or custom reminder) for a purchased vehicle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner buyer UID." },
+        "listingId": { "type": "string", "description": "Associated purchased listing ID." },
+        "category": {
+          "type": "string",
+          "enum": ["Oil & Filter", "Tires & Alignment", "Brakes", "Battery & Electrical", "Fluids & Transmission", "Inspection", "Repair", "Other"],
+          "description": "Maintenance category."
+        },
+        "title": { "type": "string", "description": "Milestone task name." },
+        "intervalMiles": { "type": "integer", "description": "Recurring mileage interval (0 if date-only)." },
+        "intervalMonths": { "type": "integer", "description": "Recurring month interval (0 if mileage-only)." },
+        "lastServiceMileage": { "type": "integer", "description": "Mileage when last completed." },
+        "nextDueMileage": { "type": "integer", "description": "Optional next target odometer mileage." },
+        "lastServiceEpochMs": { "type": "integer", "description": "Epoch ms of last completion or baseline." },
+        "nextDueEpochMs": { "type": "integer", "description": "Optional next target date in epoch ms." },
+        "customReminder": { "type": "boolean", "description": "True if created manually by buyer." },
+        "completedCount": { "type": "integer", "description": "How many times buyer marked this milestone done." },
+        "notes": { "type": "string", "description": "Optional reminder notes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "userId", "listingId", "category", "title", "intervalMiles", "intervalMonths",
+        "lastServiceMileage", "lastServiceEpochMs", "customReminder", "completedCount",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "GarageMaintenanceLog": {
+      "title": "GarageMaintenanceLog",
+      "description": "Buyer post-purchase completed maintenance record logged from My Garage.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner buyer UID." },
+        "listingId": { "type": "string", "description": "Associated purchased listing ID." },
+        "milestoneId": { "type": "string", "description": "Optional milestone ID completed by this entry." },
+        "category": {
+          "type": "string",
+          "enum": ["Oil & Filter", "Tires & Alignment", "Brakes", "Battery & Electrical", "Fluids & Transmission", "Inspection", "Repair", "Other"],
+          "description": "Maintenance category."
+        },
+        "title": { "type": "string", "description": "Completed service title." },
+        "mileageAtService": { "type": "integer", "description": "Odometer mileage when completed." },
+        "serviceDateEpochMs": { "type": "integer", "description": "Epoch ms of service completion." },
+        "providerName": { "type": "string", "description": "Shop or DIY label." },
+        "costUsd": { "type": "integer", "description": "Optional cost in USD." },
+        "notes": { "type": "string", "description": "Optional completion notes." },
+        "receiptPhotoBase64": { "type": "string", "description": "Optional compressed JPEG base64 receipt photo." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." }
+      },
+      "required": [
+        "userId", "listingId", "category", "title", "mileageAtService",
+        "serviceDateEpochMs", "providerName", "createdAt"
+      ]
+    },
+    "SellerTitlePrep": {
+      "title": "SellerTitlePrep",
+      "description": "Seller's cloud-saved first-time MSO vehicle title and registration legal checklist verification status.",
+      "type": "object",
+      "properties": {
+        "prepId": { "type": "string", "description": "Checklist document ID." },
+        "sellerId": { "type": "string", "description": "Owner seller Firebase Auth UID." },
+        "listingId": { "type": "string", "description": "Optional linked CarListing ID once published." },
+        "vehicleTitle": { "type": "string", "description": "Vehicle title or year/make/model label." },
+        "vin": { "type": "string", "description": "Optional 17-character VIN." },
+        "msoNumberHint": { "type": "string", "description": "Optional last 6 characters or short MSO/MCO reference hint only." },
+        "stateCode": { "type": "string", "enum": ["CA", "TX", "LA", "WA", "NY"], "description": "Two-letter state code." },
+        "countyName": { "type": "string", "description": "Selected county or parish name." },
+        "cityName": { "type": "string", "description": "Selected city or municipality name." },
+        "completedItemIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Verified checklist requirement IDs."
+        },
+        "itemNotes": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Optional per-item seller verification notes keyed by requirement ID."
+        },
+        "readinessStatus": {
+          "type": "string",
+          "enum": ["DRAFT", "IN_PROGRESS", "VERIFIED_READY"],
+          "description": "Overall legal readiness status for first-time title and registration."
+        },
+        "verifiedCount": { "type": "integer", "description": "Count of verified checklist items." },
+        "totalCount": { "type": "integer", "description": "Total required checklist items for selected jurisdiction." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "prepId", "sellerId", "vehicleTitle", "stateCode", "countyName", "cityName",
+        "completedItemIds", "readinessStatus", "verifiedCount", "totalCount", "createdAt", "updatedAt"
+      ]
+    },
+    "OutStateImportPrep": {
+      "title": "OutStateImportPrep",
+      "description": "Cloud-saved compliance checklist for out-of-state title transfers and imported vehicles (EPA/DOT/Customs).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "listingId": { "type": "string", "description": "Optional linked CarListing ID." },
+        "vehicleTitle": { "type": "string", "description": "Vehicle title or make/model label." },
+        "vin": { "type": "string", "description": "Optional 17-character VIN." },
+        "transferType": { "type": "string", "enum": ["OUT_OF_STATE", "IMPORTED"], "description": "Transfer category." },
+        "sourceStateOrCountry": { "type": "string", "description": "Source state (e.g. TX) or country (e.g. Japan)." },
+        "stateCode": { "type": "string", "enum": ["CA", "TX", "LA", "WA", "NY"], "description": "Destination state code." },
+        "countyName": { "type": "string", "description": "Destination county or parish name." },
+        "cityName": { "type": "string", "description": "Destination city name." },
+        "completedItemIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Verified checklist item IDs."
+        },
+        "verificationNote": { "type": "string", "description": "Optional notes on inspection or customs clearance." },
+        "vinInspected": { "type": "boolean", "description": "Physical VIN inspection confirmed." },
+        "emissionsOrEpaCleared": { "type": "boolean", "description": "Smog or EPA/DOT compliance cleared." },
+        "readinessStatus": {
+          "type": "string",
+          "enum": ["DRAFT", "IN_PROGRESS", "VERIFIED_READY"],
+          "description": "Compliance readiness status."
+        },
+        "verifiedCount": { "type": "integer", "description": "Number of completed items." },
+        "totalCount": { "type": "integer", "description": "Total required items." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of update." }
+      },
+      "required": [
+        "userId", "vehicleTitle", "transferType", "sourceStateOrCountry",
+        "stateCode", "countyName", "cityName", "completedItemIds",
+        "vinInspected", "emissionsOrEpaCleared", "readinessStatus",
+        "verifiedCount", "totalCount", "createdAt", "updatedAt"
+      ]
+    },
+    "ClosingRoom": {
+      "title": "ClosingRoom",
+      "description": "Live buyer-and-seller synced vehicle title closing room storing wizard steps, payment/signature timestamps, co-signer approvals, quiz answers, and odometer/Bill of Sale readiness.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "description": "Firestore document ID for this closing room." },
+        "roomCode": { "type": "string", "description": "Human-friendly closing room reference code." },
+        "creatorId": { "type": "string", "description": "Firebase Auth UID of the participant who opened the closing room." },
+        "buyerId": { "type": "string", "description": "Buyer Firebase Auth UID (empty if not yet linked)." },
+        "sellerId": { "type": "string", "description": "Seller Firebase Auth UID (empty if not yet linked)." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "1 or 2 Firebase Auth UIDs authorized to read and sync this closing room."
+        },
+        "listingId": { "type": "string", "description": "Optional linked CarListing ID." },
+        "originStateCode": { "type": "string", "description": "2-letter US origin title state code." },
+        "destinationStateCode": { "type": "string", "description": "2-letter US destination title state code." },
+        "vehicleTitle": { "type": "string", "description": "Vehicle Year, Make, and Model." },
+        "vin": { "type": "string", "description": "Vehicle Identification Number (up to 17 chars)." },
+        "odometerMiles": { "type": "integer", "description": "Current odometer reading in whole miles." },
+        "odometerBrand": {
+          "type": "string",
+          "enum": ["ACTUAL", "EXCEEDS_LIMITS", "NOT_ACTUAL", "EXEMPT"],
+          "description": "Federal odometer disclosure status."
+        },
+        "salePriceUsd": { "type": "integer", "description": "Agreed sale price in USD." },
+        "buyerName": { "type": "string", "description": "Buyer legal full name." },
+        "sellerName": { "type": "string", "description": "Seller legal full name." },
+        "hasLienholder": { "type": "boolean", "description": "Whether an active loan/lienholder payoff applies." },
+        "lienPayoffUsd": { "type": "integer", "description": "Lien payoff amount in USD." },
+        "paymentMethodName": {
+          "type": "string",
+          "enum": ["CASH", "CASHIERS_CHECK", "WIRE", "ESCROW", "LENDER"],
+          "description": "Selected payment rail enum name."
+        },
+        "completedPaymentIds": { "type": "array", "items": { "type": "string" } },
+        "paymentTimestamps": { "type": "object", "additionalProperties": { "type": "string" } },
+        "completedSignatureIds": { "type": "array", "items": { "type": "string" } },
+        "signatureTimestamps": { "type": "object", "additionalProperties": { "type": "string" } },
+        "coSignerRequired": { "type": "boolean" },
+        "coSignerRoleName": {
+          "type": "string",
+          "enum": ["CO_BUYER", "GUARANTOR", "CO_OWNER", "PARENT_CUSTODIAN"]
+        },
+        "coSignerName": { "type": "string" },
+        "coSignerContact": { "type": "string" },
+        "coSignerStatusName": {
+          "type": "string",
+          "enum": ["NOT_REQUIRED", "PENDING_INVITE", "SENT", "SIGNED_APPROVED"]
+        },
+        "coSignerTypedSig": { "type": "string" },
+        "coSignerApprovalCode": { "type": "string" },
+        "coSignerApprovedAt": { "type": "string" },
+        "notaryModeName": {
+          "type": "string",
+          "enum": ["NOT_REQUIRED", "MANDATORY_NOTARY", "NOTARY_OR_TWO_WITNESSES"]
+        },
+        "notaryName": { "type": "string" },
+        "commissionExpiry": { "type": "string" },
+        "witness1Name": { "type": "string" },
+        "witness2Name": { "type": "string" },
+        "confirmedNotPreSigned": { "type": "boolean" },
+        "completedChecklistIds": { "type": "array", "items": { "type": "string" } },
+        "quizAnswers": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "attachedDocSummaries": { "type": "array", "items": { "type": "string" } },
+        "payLaterEnabled": { "type": "boolean", "description": "Whether this closing session uses a peer-to-peer promissory note and installment schedule." },
+        "payLaterDownPaymentUsd": { "type": "integer", "description": "Down payment amount in USD for the pay-later arrangement." },
+        "payLaterFinancedAmountUsd": { "type": "integer", "description": "Remaining principal balance financed under the promissory note." },
+        "payLaterTermMonths": { "type": "integer", "description": "Term duration in months (12 to 84 months)." },
+        "payLaterCadence": {
+          "type": "string",
+          "enum": ["Monthly", "Every 2 Weeks", "Weekly"],
+          "description": "Payment frequency for scheduled installments."
+        },
+        "payLaterInstallmentAmountUsd": { "type": "integer", "description": "Fixed periodic installment payment amount in USD." },
+        "payLaterTotalInstallments": { "type": "integer", "description": "Total count of periodic installments through maturity." },
+        "payLaterCureGraceDays": { "type": "integer", "description": "Statutory missed-payment cure grace window in calendar days (e.g. 7 days)." },
+        "payLaterNoteAgreementCode": { "type": "string", "description": "Generated Promissory Note reference code (e.g. PN-CAKY-1024)." },
+        "completionPercent": { "type": "integer" },
+        "remainingSignatures": { "type": "integer" },
+        "estimatedMinutesRemaining": { "type": "integer" },
+        "billOfSaleGeneratedAt": { "type": "string" },
+        "roomStatus": {
+          "type": "string",
+          "enum": ["ACTIVE", "READY_TO_CLOSE", "COMPLETED"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomId", "roomCode", "creatorId", "buyerId", "sellerId", "participantIds",
+        "originStateCode", "destinationStateCode", "vehicleTitle", "vin", "odometerMiles",
+        "odometerBrand", "salePriceUsd", "buyerName", "sellerName", "hasLienholder", "lienPayoffUsd",
+        "paymentMethodName", "completedPaymentIds", "paymentTimestamps", "completedSignatureIds",
+        "signatureTimestamps", "coSignerRequired", "coSignerRoleName", "coSignerName",
+        "coSignerContact", "coSignerStatusName", "coSignerTypedSig", "notaryModeName",
+        "notaryName", "commissionExpiry", "witness1Name", "witness2Name", "confirmedNotPreSigned",
+        "completedChecklistIds", "quizAnswers", "attachedDocSummaries",
+        "completionPercent", "remainingSignatures", "estimatedMinutesRemaining",
+        "roomStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "AuctionProxyBid": {
+      "title": "AuctionProxyBid",
+      "description": "Private owner-isolated auto-proxy maximum bid ceiling for a live vehicle auction.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner bidder Firebase Auth UID." },
+        "auctionId": { "type": "string", "description": "Target auction document ID." },
+        "bidderName": { "type": "string", "description": "Display name used when auto-proxy places a counter-bid." },
+        "maxBidUsd": { "type": "integer", "description": "Secret maximum proxy ceiling in USD." },
+        "enabled": { "type": "boolean", "description": "Whether automatic proxy bidding is enabled." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": ["userId", "auctionId", "bidderName", "maxBidUsd", "enabled", "updatedAt"]
+    },
+    "VehicleAuction": {
+      "title": "VehicleAuction",
+      "description": "Live online or in-person meetup vehicle auction with anti-sniping timer, RSVP paddles, and closing room handoff.",
+      "type": "object",
+      "properties": {
+        "auctionId": { "type": "string" },
+        "listingId": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "sellerVerified": { "type": "boolean" },
+        "vehicleTitle": { "type": "string" },
+        "vehicleYear": { "type": "integer" },
+        "vehicleImageKey": { "type": "string" },
+        "vehiclePrice": { "type": "integer" },
+        "vehicleMileage": { "type": "integer" },
+        "vehicleCity": { "type": "string" },
+        "startingBidUsd": { "type": "integer" },
+        "reservePriceUsd": { "type": "integer" },
+        "currentHighBidUsd": { "type": "integer" },
+        "highBidderId": { "type": "string" },
+        "highBidderName": { "type": "string" },
+        "totalBidsCount": { "type": "integer" },
+        "auctionType": { "type": "string", "enum": ["ONLINE_LIVE", "IN_PERSON_MEETUP"] },
+        "status": { "type": "string", "enum": ["UPCOMING", "LIVE", "ENDED", "ACCEPTED_TO_CLOSING"] },
+        "startTimeMillis": { "type": "integer" },
+        "endTimeMillis": { "type": "integer" },
+        "antiSnipingWindowSeconds": { "type": "integer" },
+        "bidIncrementUsd": { "type": "integer" },
+        "venueName": { "type": "string" },
+        "venueAddress": { "type": "string" },
+        "eventDateLabel": { "type": "string" },
+        "attendees": { "type": "array", "items": { "type": "object" } },
+        "bids": { "type": "array", "items": { "type": "object" } },
+        "note": { "type": "string" },
+        "closingRoomId": { "type": "string" },
+        "acceptedBidUsd": { "type": "integer" },
+        "acceptedAtMillis": { "type": "integer" },
+        "winningBuyerId": { "type": "string" },
+        "winningBuyerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "auctionId", "listingId", "sellerId", "sellerName", "sellerVerified",
+        "vehicleTitle", "vehicleYear", "vehicleImageKey", "vehiclePrice", "vehicleMileage", "vehicleCity",
+        "startingBidUsd", "currentHighBidUsd", "totalBidsCount", "auctionType", "status",
+        "startTimeMillis", "endTimeMillis", "antiSnipingWindowSeconds", "bidIncrementUsd",
+        "attendees", "bids", "note", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and notification preferences."
+    },
+    "/users/{userId}/favorites/{listingId}": {
+      "schema": { "$ref": "#/entities/FavoriteListing" },
+      "description": "User's saved favorite car listings."
+    },
+    "/users/{userId}/history/{listingId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "User's recently viewed car browsing history."
+    },
+    "/users/{userId}/savedSearches/{searchId}": {
+      "schema": { "$ref": "#/entities/SavedSearch" },
+      "description": "User's saved search alert criteria."
+    },
+    "/users/{userId}/recentSearches/{searchId}": {
+      "schema": { "$ref": "#/entities/RecentSearch" },
+      "description": "User's recent search queries for quick access."
+    },
+    "/users/{userId}/supportMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "User's persisted live support chat messages."
+    },
+    "/users/{userId}/garageVehicles/{listingId}": {
+      "schema": { "$ref": "#/entities/GarageVehicle" },
+      "description": "Buyer's tracked purchased vehicles and odometer state."
+    },
+    "/users/{userId}/maintenanceMilestones/{milestoneId}": {
+      "schema": { "$ref": "#/entities/MaintenanceMilestone" },
+      "description": "Buyer's upcoming smart-interval and custom maintenance milestones."
+    },
+    "/users/{userId}/maintenanceLogs/{logId}": {
+      "schema": { "$ref": "#/entities/GarageMaintenanceLog" },
+      "description": "Buyer's post-purchase service completion log entries."
+    },
+    "/users/{userId}/sellerTitlePreps/{prepId}": {
+      "schema": { "$ref": "#/entities/SellerTitlePrep" },
+      "description": "Seller's cloud-saved first-time MSO vehicle title and registration legal checklist progress."
+    },
+    "/users/{userId}/outStateImportPreps/{prepId}": {
+      "schema": { "$ref": "#/entities/OutStateImportPrep" },
+      "description": "Cloud-saved out-of-state and imported vehicle transfer compliance checklists."
+    },
+    "/users/{userId}/auctionProxyBids/{auctionId}": {
+      "schema": { "$ref": "#/entities/AuctionProxyBid" },
+      "description": "Owner-isolated secret auto-proxy max bid ceilings per auction."
+    },
+    "/listings/{listingId}": {
+      "schema": { "$ref": "#/entities/CarListing" },
+      "description": "Public local car listings."
+    },
+    "/listings/{listingId}/serviceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/VehicleServiceRecord" },
+      "description": "Seller-attached vehicle service and maintenance history records."
+    },
+    "/auctions/{auctionId}": {
+      "schema": { "$ref": "#/entities/VehicleAuction" },
+      "description": "Live vehicle auctions with bidding, RSVP check-in, and closing room handoff."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct buyer-to-seller messaging threads."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages within a direct seller conversation."
+    },
+    "/sellerReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/SellerReview" },
+      "description": "Public non-PII star ratings and reviews for sellers."
+    },
+    "/verifiedSellers/{sellerId}": {
+      "schema": { "$ref": "#/entities/VerifiedSellerStatus" },
+      "description": "Public non-PII Verified seller badge directory."
+    },
+    "/transitPasses/{passId}": {
+      "schema": { "$ref": "#/entities/TransitInsurancePass" },
+      "description": "Participant-scoped temporary vehicle transit coverage & delivery handoff certificates."
+    },
+    "/saleConfirmations/{saleId}": {
+      "schema": { "$ref": "#/entities/VehicleSaleConfirmation" },
+      "description": "Participant-scoped dual-party vehicle sale confirmations and generated digital sale certificates."
+    },
+    "/closingRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ClosingRoom" },
+      "description": "Participant-scoped live synced vehicle closing rooms."
+    },
+    "/videoCalls/{callId}": {
+      "schema": { "$ref": "#/entities/VideoCallSession" },
+      "description": "Participant-scoped WebRTC video call signaling sessions."
+    },
+    "/videoCalls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateSignal" },
+      "description": "Caller ICE candidates for a video call."
+    },
+    "/videoCalls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateSignal" },
+      "description": "Callee ICE candidates for a video call."
+    }
+  }
+}
