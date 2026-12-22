@@ -152,6 +152,35 @@ data class ExploreFilterState(
         keyword.isNotBlank() || bodyType != "All" || activeAdvancedFilterCount() > 0
 }
 
+internal fun matchesExploreKeyword(car: CarListing, keyword: String): Boolean {
+    val terms = keyword
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), " ")
+        .trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() }
+    if (terms.isEmpty()) return true
+
+    val searchableText = listOf(
+        car.title,
+        car.make,
+        car.model,
+        car.year.toString(),
+        car.city,
+        car.bodyType,
+        car.fuelType,
+        car.transmission,
+        car.drivetrain,
+        car.color,
+        car.description,
+        car.vin
+    ).joinToString(" ") { it?.toString().orEmpty() }
+        .lowercase()
+        .replace(Regex("[^a-z0-9]+"), " ")
+
+    return terms.all { term -> searchableText.contains(term) }
+}
+
 internal fun matchesExploreFilters(
     car: CarListing,
     distanceMiles: Double,
@@ -159,7 +188,6 @@ internal fun matchesExploreFilters(
     filter: ExploreFilterState,
     verifiedSellerIds: Set<String> = emptySet()
 ): Boolean {
-    val query = filter.keyword.trim().lowercase()
     val matchesRadius = !loc.limitByRadius || distanceMiles <= loc.radiusMiles.toDouble()
     val matchesBody = filter.bodyType == "All" ||
         car.bodyType.equals(filter.bodyType, ignoreCase = true) ||
@@ -184,13 +212,7 @@ internal fun matchesExploreFilters(
     val matchesVerified = !filter.onlyVerifiedSellers ||
         car.sellerVerified ||
         verifiedSellerIds.contains(car.sellerId)
-    val matchesKeyword = query.isEmpty() ||
-        car.title.lowercase().contains(query) ||
-        car.make.lowercase().contains(query) ||
-        car.model.lowercase().contains(query) ||
-        car.city.lowercase().contains(query) ||
-        (car.color?.lowercase()?.contains(query) == true) ||
-        (car.drivetrain?.lowercase()?.contains(query) == true)
+    val matchesKeyword = matchesExploreKeyword(car, filter.keyword)
     return matchesRadius &&
         matchesBody &&
         matchesTransmission &&
@@ -1221,14 +1243,7 @@ class MainViewModel(
             if (reqMake.isNotEmpty() && !car.make.contains(reqMake, ignoreCase = true)) return false
             val reqModel = search.model?.trim().orEmpty()
             if (reqModel.isNotEmpty() && !car.model.contains(reqModel, ignoreCase = true)) return false
-            val kw = search.keyword.trim().lowercase()
-            if (kw.isNotEmpty()) {
-                val matchesKw = car.title.lowercase().contains(kw) ||
-                    car.make.lowercase().contains(kw) ||
-                    car.model.lowercase().contains(kw) ||
-                    car.city.lowercase().contains(kw)
-                if (!matchesKw) return false
-            }
+            if (!matchesExploreKeyword(car, search.keyword)) return false
             return true
         }
     }
