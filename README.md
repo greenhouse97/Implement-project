@@ -6,6 +6,14 @@ a dedicated **Rent-to-Own & Gig-Approval Path** alongside the MSO Title Readines
 The app is built with Kotlin, Jetpack Compose (Material 3), Firebase, Google Maps, and
 WebRTC.
 
+## Local Vehicle Comparison
+
+Explore lets buyers compare up to three nearby listings side by side and estimate
+monthly ownership and first-year costs. Buyers can adjust shared financing, driving,
+energy, insurance, and maintenance assumptions. Local title and registration fees are
+included only when the listing city matches a supported jurisdiction; estimates are
+planning aids, not quotes, and the buyer's registration location may differ.
+
 ## Rent-to-Own & Gig-Approval Workflows
 
 - **Explore Badge & Quick Filter**: Eligible listings display a gig-eligible `$0 Down`

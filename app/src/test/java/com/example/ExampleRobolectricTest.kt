@@ -80,6 +80,8 @@ import com.example.data.model.TransitCoverageTier
 import com.example.data.model.TransitDuration
 import com.example.data.model.TransitInsurancePass
 import com.example.data.model.TransitInsuranceQuoteCalculator
+import com.example.data.model.TrueCostAssumptions
+import com.example.data.model.TrueCostCalculator
 import com.example.data.model.ClosingDocumentVault
 import com.example.data.model.VerificationDocStatus
 import com.example.data.model.VerificationDocType
@@ -336,6 +338,71 @@ class ExampleRobolectricTest {
         ExploreFilterState(keyword = "Toyota 2023")
       )
     )
+  }
+
+  @Test
+  fun `true cost estimate combines financing operating costs and local fees`() {
+    val car = CarListing(
+      id = "true_cost_car",
+      price = 12_000L,
+      fuelType = "Gasoline",
+      mpgCombined = 30L,
+      city = "San Francisco, CA"
+    )
+    val assumptions = TrueCostAssumptions(
+      downPaymentPercent = 0,
+      interestRatePercent = 0.0,
+      loanTermMonths = 12,
+      annualMiles = 12_000L,
+      gasPricePerGallonUsd = 3.0,
+      monthlyInsuranceUsd = 150L,
+      monthlyMaintenanceUsd = 100L
+    )
+
+    val estimate = TrueCostCalculator.estimate(car, assumptions)
+
+    assertEquals(1_000L, estimate.monthlyLoanPaymentUsd)
+    assertEquals(100L, estimate.monthlyFuelOrEnergyUsd)
+    assertEquals(1_350L, estimate.monthlyOwnershipCostUsd)
+    assertTrue(estimate.localTitleAndRegistrationFeesUsd!! > 0L)
+    assertEquals(
+      16_200L + estimate.localTitleAndRegistrationFeesUsd!!,
+      estimate.firstYearCostUsd
+    )
+  }
+
+  @Test
+  fun `true cost estimate uses MPGe and leaves unsupported costs unavailable`() {
+    val electricCar = CarListing(
+      id = "electric_true_cost_car",
+      price = 20_000L,
+      fuelType = "Electric",
+      mpgCombined = 100L,
+      city = "Somewhere, ZZ"
+    )
+    val assumptions = TrueCostAssumptions(
+      downPaymentPercent = 0,
+      interestRatePercent = 0.0,
+      loanTermMonths = 12,
+      annualMiles = 12_000L,
+      electricityPricePerKwhUsd = 0.10,
+      monthlyInsuranceUsd = 0L,
+      monthlyMaintenanceUsd = 0L
+    )
+
+    val estimate = TrueCostCalculator.estimate(electricCar, assumptions)
+
+    assertEquals(34L, estimate.monthlyFuelOrEnergyUsd)
+    assertNotNull(estimate.monthlyOwnershipCostUsd)
+    assertNull(estimate.localTitleAndRegistrationFeesUsd)
+    assertNull(estimate.firstYearCostUsd)
+
+    val missingEfficiency = TrueCostCalculator.estimate(
+      electricCar.copy(mpgCombined = null),
+      assumptions
+    )
+    assertNull(missingEfficiency.monthlyFuelOrEnergyUsd)
+    assertNull(missingEfficiency.monthlyOwnershipCostUsd)
   }
 
   @Test

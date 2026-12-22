@@ -54,6 +54,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.LoanLeaseCalculator
 import com.example.data.model.LocationFilterState
 import com.example.data.model.SellerRatingSummary
+import com.example.data.model.TrueCostAssumptions
+import com.example.data.model.TrueCostCalculator
 import com.example.ui.theme.BrandDeepSlate
 import com.example.ui.theme.BrandEmeraldBright
 import com.example.ui.theme.EmeraldContainer
@@ -393,6 +396,7 @@ fun QuickCompareModalSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var assumptions by remember { mutableStateOf(TrueCostAssumptions()) }
     val lowestPrice = remember(selectedListings) { selectedListings.minOfOrNull { it.listing.price } }
     val lowestMileage = remember(selectedListings) { selectedListings.minOfOrNull { it.listing.mileage } }
     val closestDistance = remember(selectedListings) { selectedListings.minOfOrNull { it.distanceMiles } }
@@ -450,6 +454,11 @@ fun QuickCompareModalSheet(
                 }
             }
 
+            TrueCostAssumptionsCard(
+                assumptions = assumptions,
+                onAssumptionsChanged = { assumptions = it }
+            )
+
             if (selectedListings.size < 2) {
                 EmptyStateCard(
                     icon = Icons.Rounded.CompareArrows,
@@ -473,7 +482,9 @@ fun QuickCompareModalSheet(
                 ) {
                     selectedListings.forEach { item ->
                         val car = item.listing
-                        val estMonthly = LoanLeaseCalculator.quickMonthlyEstimateUsd(car.price)
+                        val trueCost = remember(car, assumptions) {
+                            TrueCostCalculator.estimate(car, assumptions)
+                        }
                         val isBestPrice = lowestPrice != null && car.price == lowestPrice
                         val isLowestMileage = lowestMileage != null && car.mileage == lowestMileage
                         val isClosest = closestDistance != null && item.distanceMiles == closestDistance
@@ -520,8 +531,39 @@ fun QuickCompareModalSheet(
                                     highlightBadge = if (isBestPrice) "Best Price" else null
                                 )
                                 CompareMetricRow(
-                                    label = "Est. Monthly",
-                                    value = "~${Formatters.price(estMonthly)}/mo"
+                                    label = "Est. Loan / mo",
+                                    value = "~${Formatters.price(trueCost.monthlyLoanPaymentUsd)}/mo"
+                                )
+                                CompareMetricRow(
+                                    label = "Ownership / mo",
+                                    value = trueCost.monthlyOwnershipCostUsd?.let {
+                                        "~${Formatters.price(it)}/mo"
+                                    } ?: "Efficiency not provided"
+                                )
+                                CompareMetricRow(
+                                    label = "Fuel / energy",
+                                    value = trueCost.monthlyFuelOrEnergyUsd?.let {
+                                        "~${Formatters.price(it)}/mo"
+                                    } ?: "Not available"
+                                )
+                                CompareMetricRow(
+                                    label = "Insurance / mo",
+                                    value = Formatters.price(trueCost.monthlyInsuranceUsd)
+                                )
+                                CompareMetricRow(
+                                    label = "Maintenance / mo",
+                                    value = Formatters.price(trueCost.monthlyMaintenanceUsd)
+                                )
+                                CompareMetricRow(
+                                    label = "Local title & registration",
+                                    value = trueCost.localTitleAndRegistrationFeesUsd?.let {
+                                        "~${Formatters.price(it)} one-time"
+                                    } ?: "Location not verified"
+                                )
+                                CompareMetricRow(
+                                    label = "First-year estimate",
+                                    value = trueCost.firstYearCostUsd?.let { Formatters.price(it) }
+                                        ?: "Incomplete estimate"
                                 )
                                 CompareMetricRow(
                                     label = "Mileage",
@@ -607,6 +649,162 @@ fun QuickCompareModalSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun TrueCostAssumptionsCard(
+    assumptions: TrueCostAssumptions,
+    onAssumptionsChanged: (TrueCostAssumptions) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("true_cost_assumptions_card"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "True-Cost Estimate",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = "Adjust these shared planning assumptions. Estimates are not quotes; local fees assume registration in the listing city and are included only when that city matches a supported jurisdiction.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TrueCostSlider(
+                label = "Down payment",
+                valueLabel = "${assumptions.downPaymentPercent}%",
+                value = assumptions.downPaymentPercent.toFloat(),
+                valueRange = 0f..50f,
+                steps = 49,
+                testTag = "true_cost_down_payment_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(downPaymentPercent = it.roundToInt()))
+                }
+            )
+            TrueCostSlider(
+                label = "Loan APR",
+                valueLabel = "%.2f%%".format(assumptions.interestRatePercent),
+                value = assumptions.interestRatePercent.toFloat(),
+                valueRange = 0f..25f,
+                steps = 99,
+                testTag = "true_cost_apr_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(interestRatePercent = it.toDouble()))
+                }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Term:", style = MaterialTheme.typography.labelMedium)
+                listOf(36, 48, 60, 72, 84).forEach { months ->
+                    FilterChip(
+                        selected = assumptions.loanTermMonths == months,
+                        onClick = {
+                            onAssumptionsChanged(assumptions.copy(loanTermMonths = months))
+                        },
+                        label = { Text("$months mo") },
+                        modifier = Modifier.testTag("true_cost_term_$months")
+                    )
+                }
+            }
+            TrueCostSlider(
+                label = "Annual driving",
+                valueLabel = "${assumptions.annualMiles} mi",
+                value = assumptions.annualMiles.toFloat(),
+                valueRange = 3_000f..40_000f,
+                steps = 36,
+                testTag = "true_cost_annual_miles_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(annualMiles = it.roundToInt().toLong()))
+                }
+            )
+            TrueCostSlider(
+                label = "Gas",
+                valueLabel = "$%.2f/gal".format(assumptions.gasPricePerGallonUsd),
+                value = assumptions.gasPricePerGallonUsd.toFloat(),
+                valueRange = 1f..10f,
+                steps = 35,
+                testTag = "true_cost_gas_price_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(gasPricePerGallonUsd = it.toDouble()))
+                }
+            )
+            TrueCostSlider(
+                label = "Electricity",
+                valueLabel = "$%.2f/kWh".format(assumptions.electricityPricePerKwhUsd),
+                value = assumptions.electricityPricePerKwhUsd.toFloat(),
+                valueRange = 0.05f..1f,
+                steps = 18,
+                testTag = "true_cost_electricity_price_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(electricityPricePerKwhUsd = it.toDouble()))
+                }
+            )
+            TrueCostSlider(
+                label = "Insurance / month",
+                valueLabel = Formatters.price(assumptions.monthlyInsuranceUsd),
+                value = assumptions.monthlyInsuranceUsd.toFloat(),
+                valueRange = 0f..600f,
+                steps = 59,
+                testTag = "true_cost_insurance_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(monthlyInsuranceUsd = it.roundToInt().toLong()))
+                }
+            )
+            TrueCostSlider(
+                label = "Maintenance / month",
+                valueLabel = Formatters.price(assumptions.monthlyMaintenanceUsd),
+                value = assumptions.monthlyMaintenanceUsd.toFloat(),
+                valueRange = 0f..600f,
+                steps = 59,
+                testTag = "true_cost_maintenance_slider",
+                onValueChange = {
+                    onAssumptionsChanged(assumptions.copy(monthlyMaintenanceUsd = it.roundToInt().toLong()))
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrueCostSlider(
+    label: String,
+    valueLabel: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    steps: Int,
+    testTag: String,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium)
+            Text(
+                valueLabel,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+            )
+        }
+        Slider(
+            value = value.coerceIn(valueRange),
+            onValueChange = onValueChange,
+            valueRange = valueRange,
+            steps = steps,
+            modifier = Modifier.testTag(testTag)
+        )
     }
 }
 
