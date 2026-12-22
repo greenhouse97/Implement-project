@@ -70,6 +70,9 @@ import com.example.data.model.CarListing
 import com.example.data.model.GigWorkEngine
 import com.example.data.model.LoanLeaseCalculator
 import com.example.data.model.SellerRatingSummary
+import com.example.ui.theme.CobaltContainer
+import com.example.ui.theme.CobaltOnContainer
+import com.example.ui.theme.CobaltPrimary
 import com.google.firebase.Timestamp
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -551,7 +554,8 @@ fun CarListingCard(
                     listing.effectiveGigPlatforms().joinToString(" · ")
                 }
                 Surface(
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    color = CobaltContainer,
+                    border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.22f)),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -565,13 +569,13 @@ fun CarListingCard(
                         Icon(
                             imageVector = Icons.Rounded.LocalShipping,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                            tint = CobaltPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = "${stringResource(R.string.gig_badge_ready)} · ${Formatters.price(weeklyEstimate)}/wk",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            color = CobaltOnContainer,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -579,7 +583,7 @@ fun CarListingCard(
                             Text(
                                 text = "• $platformsSummary",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                                color = CobaltOnContainer.copy(alpha = 0.85f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)

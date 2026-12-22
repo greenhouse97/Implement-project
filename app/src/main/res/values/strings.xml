@@ -249,8 +249,8 @@
     <string name="map_zoom_out_cd">Zoom out map</string>
     <string name="map_cluster_from_price">from %1$s</string>
     <string name="map_cluster_cd">%1$d cars starting at %2$s, tap to zoom in</string>
-    <string name="gig_filter_chip_label">Gig &amp; $0 Down</string>
-    <string name="gig_badge_ready">Gig-Ready · $0 Down</string>
+    <string name="gig_filter_chip_label">Gig-Eligible · $0 Down</string>
+    <string name="gig_badge_ready">Gig-Eligible · $0 Down</string>
     <string name="gig_detail_banner_title">Third-Party Gig &amp; Courier $0-Down Plan</string>
     <string name="gig_detail_banner_subtitle">Build an owner-agreed weekly or biweekly rent-to-own or purchase schedule for Uber, Lyft, DoorDash, Amazon Flex, or local courier work.</string>
     <string name="gig_detail_build_cta">Build $0-Down Gig Plan</string>

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -36,12 +37,15 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.WorkOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,10 +53,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -120,6 +126,40 @@ fun LoanLeaseCalculatorCard(
     val maxRate = if (mode == FinancingMode.LOAN) 18f else 15f
     val clampedRate = interestRatePercent.coerceIn(0.0, maxRate.toDouble())
 
+    val budgetRange = remember(
+        listing.price,
+        mode,
+        clampedRate,
+        safeTermMonths,
+        residualPercent
+    ) {
+        LoanLeaseCalculator.budgetSliderRange(
+            vehiclePrice = listing.price,
+            mode = mode,
+            interestRatePercent = clampedRate,
+            termMonths = safeTermMonths,
+            residualPercent = residualPercent
+        )
+    }
+    val initialMonthlySeed = remember(listing.id, listing.price) {
+        val initEst = LoanLeaseCalculator.calculate(
+            vehiclePrice = listing.price,
+            mode = FinancingMode.LOAN,
+            downPaymentPercent = if (listing.allowZeroDepositPlan) 0 else 10,
+            interestRatePercent = if (listing.allowZeroDepositPlan) 0.0 else 6.5,
+            termMonths = 36
+        )
+        ((initEst.monthlyPayment + 12L) / 25L) * 25L
+    }
+    var targetMonthlyBudgetUsd by remember(listing.id) {
+        mutableLongStateOf(initialMonthlySeed.coerceAtLeast(100L))
+    }
+    var autoAdjustDownPayment by remember(listing.id) { mutableStateOf(true) }
+
+    val minBudgetBound = budgetRange.start.roundToInt().toLong()
+    val maxBudgetBound = budgetRange.endInclusive.roundToInt().toLong()
+    val clampedBudgetUsd = targetMonthlyBudgetUsd.coerceIn(minBudgetBound, maxBudgetBound)
+
     val estimate = remember(
         listing.price,
         mode,
@@ -132,6 +172,26 @@ fun LoanLeaseCalculatorCard(
             vehiclePrice = listing.price,
             mode = mode,
             downPaymentPercent = downPaymentPercent,
+            interestRatePercent = clampedRate,
+            termMonths = safeTermMonths,
+            residualPercent = residualPercent
+        )
+    }
+
+    val budgetFit = remember(
+        listing.price,
+        mode,
+        downPaymentPercent,
+        clampedBudgetUsd,
+        clampedRate,
+        safeTermMonths,
+        residualPercent
+    ) {
+        LoanLeaseCalculator.evaluateBudgetFit(
+            vehiclePrice = listing.price,
+            mode = mode,
+            downPaymentPercent = downPaymentPercent,
+            targetMonthlyBudgetUsd = clampedBudgetUsd,
             interestRatePercent = clampedRate,
             termMonths = safeTermMonths,
             residualPercent = residualPercent
@@ -344,6 +404,292 @@ fun LoanLeaseCalculatorCard(
                     valueRange = 0f..50f,
                     modifier = Modifier.testTag("down_payment_slider")
                 )
+                val maxDownUsd = remember(listing.price) {
+                    kotlin.math.round(listing.price.coerceAtLeast(0L) * 0.5).toLong()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$0 (0%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${Formatters.price(maxDownUsd)} (50%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 1b. Interactive Monthly Budget Slider & Live Fit Safeguard
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("monthly_budget_section")
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Target Monthly Budget",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${Formatters.price(clampedBudgetUsd)} / mo",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("monthly_budget_readout")
+                        )
+                    }
+
+                    val applyBudgetTarget: (Long) -> Unit = { newBudget ->
+                        val cleanBudget = newBudget.coerceIn(minBudgetBound, maxBudgetBound)
+                        targetMonthlyBudgetUsd = cleanBudget
+                        if (autoAdjustDownPayment) {
+                            downPaymentPercent = LoanLeaseCalculator.solveDownPaymentPercentForMonthlyBudget(
+                                vehiclePrice = listing.price,
+                                mode = mode,
+                                targetMonthlyBudgetUsd = cleanBudget,
+                                interestRatePercent = clampedRate,
+                                termMonths = safeTermMonths,
+                                residualPercent = residualPercent
+                            )
+                        }
+                    }
+
+                    val budgetPresets = remember(minBudgetBound, maxBudgetBound) {
+                        val span = (maxBudgetBound - minBudgetBound).coerceAtLeast(150L)
+                        listOf(0.25, 0.50, 0.75)
+                            .map { frac ->
+                                val raw = minBudgetBound + (span * frac).roundToInt().toLong()
+                                (((raw + 12L) / 25L) * 25L).coerceIn(minBudgetBound, maxBudgetBound)
+                            }
+                            .distinct()
+                    }
+
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        budgetPresets.forEach { presetUsd ->
+                            FilterChip(
+                                selected = abs(clampedBudgetUsd - presetUsd) <= 5L,
+                                onClick = { applyBudgetTarget(presetUsd) },
+                                label = { Text("${Formatters.price(presetUsd)}/mo") },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("budget_preset_chip_$presetUsd")
+                            )
+                        }
+                        FilterChip(
+                            selected = autoAdjustDownPayment,
+                            onClick = {
+                                val nextAuto = !autoAdjustDownPayment
+                                autoAdjustDownPayment = nextAuto
+                                if (nextAuto) {
+                                    downPaymentPercent = LoanLeaseCalculator.solveDownPaymentPercentForMonthlyBudget(
+                                        vehiclePrice = listing.price,
+                                        mode = mode,
+                                        targetMonthlyBudgetUsd = clampedBudgetUsd,
+                                        interestRatePercent = clampedRate,
+                                        termMonths = safeTermMonths,
+                                        residualPercent = residualPercent
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Sync down payment") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("budget_auto_fit_chip")
+                        )
+                    }
+
+                    Slider(
+                        value = clampedBudgetUsd.toFloat(),
+                        onValueChange = { raw ->
+                            val snapped = ((raw.roundToInt() + 2) / 5) * 5L
+                            applyBudgetTarget(snapped)
+                        },
+                        valueRange = budgetRange,
+                        modifier = Modifier.testTag("monthly_budget_slider")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${Formatters.price(minBudgetBound)}/mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${Formatters.price(maxBudgetBound)}/mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    val fitBg = when {
+                        budgetFit.isWithinBudget -> MaterialTheme.colorScheme.tertiaryContainer
+                        budgetFit.reachableAtMaxDown -> MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.errorContainer
+                    }
+                    val fitFg = when {
+                        budgetFit.isWithinBudget -> MaterialTheme.colorScheme.onTertiaryContainer
+                        budgetFit.reachableAtMaxDown -> MaterialTheme.colorScheme.onSecondaryContainer
+                        else -> MaterialTheme.colorScheme.onErrorContainer
+                    }
+                    val fitIcon = when {
+                        budgetFit.isWithinBudget -> Icons.Rounded.CheckCircle
+                        else -> Icons.Rounded.WarningAmber
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = fitBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("monthly_budget_fit_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = fitIcon,
+                                    contentDescription = null,
+                                    tint = fitFg,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                val headlineText = when {
+                                    budgetFit.isWithinBudget && budgetFit.monthlyDeltaUsd < 0L ->
+                                        "Within budget · ${Formatters.price(-budgetFit.monthlyDeltaUsd)}/mo cushion"
+                                    budgetFit.isWithinBudget ->
+                                        "Matches your ${Formatters.price(clampedBudgetUsd)}/mo budget"
+                                    budgetFit.reachableAtMaxDown ->
+                                        "${Formatters.price(budgetFit.monthlyDeltaUsd)}/mo over your ${Formatters.price(clampedBudgetUsd)}/mo target"
+                                    else ->
+                                        "Over ${Formatters.price(clampedBudgetUsd)}/mo even at 50% down"
+                                }
+                                Text(
+                                    text = headlineText,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = fitFg,
+                                    modifier = Modifier.testTag("monthly_budget_fit_headline")
+                                )
+                            }
+
+                            val detailText = when {
+                                budgetFit.isWithinBudget && autoAdjustDownPayment ->
+                                    "Down payment tuned to ${downPaymentPercent}% (${Formatters.price(estimate.downPaymentAmount)}) to keep estimated payment at ${Formatters.price(estimate.monthlyPayment)}/mo."
+                                budgetFit.isWithinBudget ->
+                                    "Current plan (${Formatters.price(estimate.monthlyPayment)}/mo) stays safely within your target."
+                                budgetFit.reachableAtMaxDown ->
+                                    "Raise down payment to ${budgetFit.recommendedDownPaymentPercent}% (${Formatters.price(budgetFit.recommendedDownPaymentAmount)}) or extend the term to fit."
+                                else ->
+                                    "Avoid stretching beyond your budget—try a longer term or a lower-priced vehicle."
+                            }
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fitFg
+                            )
+
+                            if (!budgetFit.isWithinBudget) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (budgetFit.reachableAtMaxDown && downPaymentPercent != budgetFit.recommendedDownPaymentPercent) {
+                                        TextButton(
+                                            onClick = { downPaymentPercent = budgetFit.recommendedDownPaymentPercent },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("apply_recommended_down_button")
+                                        ) {
+                                            Text(
+                                                text = "Set ${budgetFit.recommendedDownPaymentPercent}% Down",
+                                                color = fitFg,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    val longerTerm = activeTermOptions.firstOrNull { it > safeTermMonths }
+                                    if (!budgetFit.reachableAtMaxDown && longerTerm != null) {
+                                        TextButton(
+                                            onClick = {
+                                                termMonths = longerTerm
+                                                if (autoAdjustDownPayment) {
+                                                    downPaymentPercent = LoanLeaseCalculator.solveDownPaymentPercentForMonthlyBudget(
+                                                        vehiclePrice = listing.price,
+                                                        mode = mode,
+                                                        targetMonthlyBudgetUsd = clampedBudgetUsd,
+                                                        interestRatePercent = clampedRate,
+                                                        termMonths = longerTerm,
+                                                        residualPercent = residualPercent
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("extend_term_to_fit_button")
+                                        ) {
+                                            Text(
+                                                text = "Try $longerTerm mo",
+                                                color = fitFg,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 2. Adjustable Interest Rate (APR / Money Factor)
@@ -524,6 +870,32 @@ fun LoanLeaseCalculatorCard(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Target budget: ${Formatters.price(clampedBudgetUsd)} / mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (budgetFit.isWithinBudget) {
+                                "Within budget"
+                            } else {
+                                "+${Formatters.price(budgetFit.monthlyDeltaUsd)}/mo over"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (budgetFit.isWithinBudget) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                            modifier = Modifier.testTag("hero_budget_comparison_label")
+                        )
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))

@@ -121,6 +121,9 @@ import com.example.ui.components.QuickCompareModalSheet
 import com.example.ui.components.SavedSearchAlertDialog
 import com.example.ui.components.SidebarColorSwatchDot
 import com.example.ui.components.TitleClosingWizardSheet
+import com.example.ui.theme.CobaltContainer
+import com.example.ui.theme.CobaltOnContainer
+import com.example.ui.theme.CobaltPrimary
 import com.example.ui.viewmodel.ListingWithDistance
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
@@ -1056,11 +1059,13 @@ fun ExploreScreen(
                                 },
                                 label = { Text(stringResource(R.string.gig_filter_chip_label)) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                    selectedContainerColor = CobaltContainer,
+                                    selectedLabelColor = CobaltOnContainer,
+                                    selectedLeadingIconColor = CobaltPrimary
                                 ),
-                                modifier = Modifier.testTag("gig_zero_down_filter_chip")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("gig_zero_down_filter_chip")
                             )
                             if (exploreFilter.maxMileage < 200000L) {
                                 FilterChip(

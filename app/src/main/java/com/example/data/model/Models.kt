@@ -934,6 +934,163 @@ object LoanLeaseCalculator {
         return ((rawTotal / 500L) * 500L).coerceIn(1000L, 150_000L)
     }
 
+    data class BudgetFitResult(
+        val targetMonthlyBudgetUsd: Long,
+        val estimatedMonthlyUsd: Long,
+        val monthlyDeltaUsd: Long,
+        val isWithinBudget: Boolean,
+        val recommendedDownPaymentPercent: Int,
+        val recommendedDownPaymentAmount: Long,
+        val reachableAtMaxDown: Boolean
+    )
+
+    fun solveDownPaymentPercentForMonthlyBudget(
+        vehiclePrice: Long,
+        mode: FinancingMode,
+        targetMonthlyBudgetUsd: Long,
+        interestRatePercent: Double,
+        termMonths: Int,
+        residualPercent: Int = 55
+    ): Int {
+        val safePrice = vehiclePrice.coerceAtLeast(0L)
+        if (safePrice <= 0L) return 0
+        val safeBudget = targetMonthlyBudgetUsd.coerceAtLeast(0L).toDouble()
+        val safeRate = interestRatePercent.coerceIn(0.0, 25.0)
+
+        val estimatedPct = when (mode) {
+            FinancingMode.LOAN -> {
+                val safeTerm = termMonths.coerceIn(12, 84)
+                val factor = if (safeRate <= 0.0) {
+                    1.0 / safeTerm.toDouble()
+                } else {
+                    val monthlyRate = (safeRate / 100.0) / 12.0
+                    monthlyRate / (1.0 - Math.pow(1.0 + monthlyRate, -safeTerm.toDouble()))
+                }
+                val maxFinanced = if (factor > 0.0) safeBudget / factor else 0.0
+                val requiredDown = (safePrice.toDouble() - maxFinanced).coerceAtLeast(0.0)
+                kotlin.math.ceil((requiredDown / safePrice.toDouble()) * 100.0).toInt()
+            }
+
+            FinancingMode.LEASE -> {
+                val safeTerm = termMonths.coerceIn(12, 60)
+                val safeResidualPct = residualPercent.coerceIn(25, 80)
+                val residualValue = kotlin.math.round(safePrice * (safeResidualPct / 100.0))
+                val moneyFactor = safeRate / 2400.0
+                val slope = (1.0 / safeTerm.toDouble()) + moneyFactor
+                val intercept = residualValue * (moneyFactor - (1.0 / safeTerm.toDouble()))
+                val maxFinanced = if (slope > 0.0) (safeBudget - intercept) / slope else 0.0
+                val requiredDown = (safePrice.toDouble() - maxFinanced).coerceAtLeast(0.0)
+                kotlin.math.ceil((requiredDown / safePrice.toDouble()) * 100.0).toInt()
+            }
+        }.coerceIn(0, 50)
+
+        // Ensure rounding does not leave monthly payment above target if a slightly higher pct fits
+        var adjustedPct = estimatedPct
+        while (adjustedPct > 0 && calculate(
+                vehiclePrice = safePrice,
+                mode = mode,
+                downPaymentPercent = adjustedPct - 1,
+                interestRatePercent = safeRate,
+                termMonths = termMonths,
+                residualPercent = residualPercent
+            ).monthlyPayment <= targetMonthlyBudgetUsd
+        ) {
+            adjustedPct -= 1
+        }
+        while (adjustedPct < 50 && calculate(
+                vehiclePrice = safePrice,
+                mode = mode,
+                downPaymentPercent = adjustedPct,
+                interestRatePercent = safeRate,
+                termMonths = termMonths,
+                residualPercent = residualPercent
+            ).monthlyPayment > targetMonthlyBudgetUsd
+        ) {
+            adjustedPct += 1
+        }
+        return adjustedPct.coerceIn(0, 50)
+    }
+
+    fun evaluateBudgetFit(
+        vehiclePrice: Long,
+        mode: FinancingMode,
+        downPaymentPercent: Int,
+        targetMonthlyBudgetUsd: Long,
+        interestRatePercent: Double,
+        termMonths: Int,
+        residualPercent: Int = 55
+    ): BudgetFitResult {
+        val safeBudget = targetMonthlyBudgetUsd.coerceAtLeast(0L)
+        val currentEstimate = calculate(
+            vehiclePrice = vehiclePrice,
+            mode = mode,
+            downPaymentPercent = downPaymentPercent,
+            interestRatePercent = interestRatePercent,
+            termMonths = termMonths,
+            residualPercent = residualPercent
+        )
+        val maxDownEstimate = calculate(
+            vehiclePrice = vehiclePrice,
+            mode = mode,
+            downPaymentPercent = 50,
+            interestRatePercent = interestRatePercent,
+            termMonths = termMonths,
+            residualPercent = residualPercent
+        )
+        val recommendedPct = solveDownPaymentPercentForMonthlyBudget(
+            vehiclePrice = vehiclePrice,
+            mode = mode,
+            targetMonthlyBudgetUsd = safeBudget,
+            interestRatePercent = interestRatePercent,
+            termMonths = termMonths,
+            residualPercent = residualPercent
+        )
+        val recommendedDownUsd = kotlin.math.round(
+            vehiclePrice.coerceAtLeast(0L) * (recommendedPct / 100.0)
+        ).toLong()
+        val delta = currentEstimate.monthlyPayment - safeBudget
+        return BudgetFitResult(
+            targetMonthlyBudgetUsd = safeBudget,
+            estimatedMonthlyUsd = currentEstimate.monthlyPayment,
+            monthlyDeltaUsd = delta,
+            isWithinBudget = currentEstimate.monthlyPayment <= safeBudget,
+            recommendedDownPaymentPercent = recommendedPct,
+            recommendedDownPaymentAmount = recommendedDownUsd,
+            reachableAtMaxDown = maxDownEstimate.monthlyPayment <= safeBudget
+        )
+    }
+
+    fun budgetSliderRange(
+        vehiclePrice: Long,
+        mode: FinancingMode,
+        interestRatePercent: Double,
+        termMonths: Int,
+        residualPercent: Int = 55
+    ): ClosedFloatingPointRange<Float> {
+        val zeroDownMonthly = calculate(
+            vehiclePrice = vehiclePrice,
+            mode = mode,
+            downPaymentPercent = 0,
+            interestRatePercent = interestRatePercent,
+            termMonths = termMonths,
+            residualPercent = residualPercent
+        ).monthlyPayment
+        val maxDownMonthly = calculate(
+            vehiclePrice = vehiclePrice,
+            mode = mode,
+            downPaymentPercent = 50,
+            interestRatePercent = interestRatePercent,
+            termMonths = termMonths,
+            residualPercent = residualPercent
+        ).monthlyPayment
+
+        val minRaw = ((maxDownMonthly * 0.7).toLong() / 25L) * 25L
+        val minBound = minRaw.coerceIn(50L, 400L)
+        val maxRaw = (((zeroDownMonthly * 1.25).toLong() + 49L) / 50L) * 50L
+        val maxBound = maxRaw.coerceAtLeast(minBound + 300L).coerceAtMost(5000L)
+        return minBound.toFloat()..maxBound.toFloat()
+    }
+
     fun buildSchedule(estimate: LoanLeaseEstimate): List<AmortizationRow> {
         val term = estimate.termMonths.coerceAtLeast(1)
         return when (estimate.mode) {

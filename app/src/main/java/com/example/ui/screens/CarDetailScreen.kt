@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.RequestQuote
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -96,9 +97,15 @@ import com.example.ui.components.ConfirmVehicleSaleDialog
 import com.example.ui.components.DigitalSaleCertificateDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Formatters
+import com.example.ui.components.GigLeaseApplicationScreen
 import com.example.ui.components.GigProposalPdfDialog
 import com.example.ui.components.GigWorkAgreementSheet
 import com.example.ui.components.GigWorkBannerCard
+import com.example.data.model.GigLeaseApplication
+import com.example.ui.theme.CobaltContainer
+import com.example.ui.theme.CobaltOnContainer
+import com.example.ui.theme.CobaltPrimary
+import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.LoanLeaseCalculatorCard
 import com.example.ui.components.MessagingSaleConfirmationCard
@@ -170,6 +177,9 @@ fun CarDetailScreen(
     val sellerTitlePreps by viewModel.sellerTitlePreps.collectAsStateWithLifecycle()
     val sellerTitlePrepsState by viewModel.sellerTitlePrepsState.collectAsStateWithLifecycle()
     val titlePrepBusy by viewModel.titlePrepBusy.collectAsStateWithLifecycle()
+    val gigLeaseApplications by viewModel.gigLeaseApplications.collectAsStateWithLifecycle()
+    val gigLeaseSaveState by viewModel.gigLeaseSaveState.collectAsStateWithLifecycle()
+    var activeGigLeaseApp by remember { mutableStateOf<GigLeaseApplication?>(null) }
 
     var listing by remember { mutableStateOf<CarListing?>(viewModel.findListingById(listingId)) }
     var isLoading by remember { mutableStateOf(listing == null) }
@@ -934,6 +944,77 @@ fun CarDetailScreen(
                                         }
                                     } else null
                                 )
+                                if (!isOwner) {
+                                    val linkedGigApp = remember(gigLeaseApplications, currentCar.id) {
+                                        gigLeaseApplications.firstOrNull { it.listingId == currentCar.id }
+                                    }
+                                    Surface(
+                                        shape = MaterialTheme.shapes.large,
+                                        color = CobaltContainer.copy(alpha = 0.6f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("car_detail_gig_lease_card")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Rent-to-Own & Gig Approval",
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontFamily = SpaceGroteskFontFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = CobaltOnContainer
+                                                )
+                                                Text(
+                                                    text = if (linkedGigApp != null) {
+                                                        "Status: ${linkedGigApp.effectiveStatus().badgeLabel} · \$0 credit check"
+                                                    } else {
+                                                        "\$0 credit check · \$0 buyout · Due at pickup from \$645"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Button(
+                                                onClick = {
+                                                    viewModel.resetGigLeaseSaveState()
+                                                    activeGigLeaseApp = linkedGigApp
+                                                        ?: viewModel.createDraftGigLeaseApplication(
+                                                            listingId = currentCar.id,
+                                                            vehicleTitle = currentCar.title,
+                                                            city = currentCar.city
+                                                        )
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = CobaltPrimary
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("car_detail_apply_gig_lease_button")
+                                            ) {
+                                                Text(
+                                                    text = if (linkedGigApp?.draftEditable() == true) {
+                                                        "Resume"
+                                                    } else if (linkedGigApp != null) {
+                                                        "View"
+                                                    } else {
+                                                        "Apply"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // Monthly Loan & Lease Payment Calculator (No Credit Check · No Work History Required)
@@ -1457,6 +1538,29 @@ fun CarDetailScreen(
                 }
             },
             onDismiss = { showMsoChecklistSheet = false }
+        )
+    }
+
+    val openGigLeaseApp = activeGigLeaseApp
+    if (openGigLeaseApp != null) {
+        GigLeaseApplicationScreen(
+            initialApplication = openGigLeaseApp,
+            saveState = gigLeaseSaveState,
+            onSaveApplication = { updated, submitForReview, callback ->
+                viewModel.saveGigLeaseApplication(
+                    application = updated,
+                    submitForReview = submitForReview,
+                    onResult = { res ->
+                        callback(res)
+                        if (res.isSuccess && submitForReview) {
+                            activeGigLeaseApp = null
+                        } else if (res.isSuccess) {
+                            res.getOrNull()?.let { activeGigLeaseApp = it }
+                        }
+                    }
+                )
+            },
+            onDismiss = { activeGigLeaseApp = null }
         )
     }
 }

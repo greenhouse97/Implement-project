@@ -446,6 +446,123 @@ service cloud.firestore {
                          ]);
       }
 
+      // 1a-gig. Rent-to-Own & Gig-Approval Applications (strictly owner-only, PII-isolated)
+      match /gigLeaseApplications/{applicationId} {
+        function isValidGigLeaseApp(data, ownerUid, appId) {
+          return data.applicationId == appId &&
+                 data.userId == ownerUid &&
+                 data.planType in ['OWNERSHIP_WEEKLY', 'OWNERSHIP_PAY_AS_YOU_EARN', 'LEASE_SIX_MONTH'] &&
+                 data.status in ['DRAFT', 'SUBMITTED', 'APPROVED', 'ACTION_NEEDED', 'WITHDRAWN'] &&
+                 (!('listingId' in data) || data.listingId == null || data.listingId.size() <= 128) &&
+                 data.vehicleTitle.size() <= 120 &&
+                 data.dateOfBirth.size() <= 20 &&
+                 data.streetAddress.size() <= 120 &&
+                 data.city.size() <= 80 &&
+                 data.stateCode.size() <= 2 &&
+                 data.zipCode.size() <= 10 &&
+                 data.driverLicenseNumber.size() <= 40 &&
+                 data.licenseExpiration.size() <= 20 &&
+                 (!('licensePhotoBase64' in data) || data.licensePhotoBase64 == null || data.licensePhotoBase64.size() <= 210000) &&
+                 (!('gigApprovalScreenshotBase64' in data) || data.gigApprovalScreenshotBase64 == null || data.gigApprovalScreenshotBase64.size() <= 210000) &&
+                 data.movedRecentlyNote.size() <= 200 &&
+                 data.intendedUses.size() <= 5 &&
+                 data.activeGigPlatforms.size() <= 12 &&
+                 data.licenseValidNonSuspended is bool &&
+                 data.noDuiPast5Years is bool &&
+                 data.noMajorAccidentsPast3Years is bool &&
+                 data.mvrConsentAccepted is bool &&
+                 data.backgroundCheckFeeWaived is bool &&
+                 data.firstPeriodUsd is int && data.firstPeriodUsd >= 0 && data.firstPeriodUsd <= 10000 &&
+                 data.refundableDepositUsd is int && data.refundableDepositUsd >= 0 && data.refundableDepositUsd <= 10000 &&
+                 data.backgroundCheckFeeUsd is int && data.backgroundCheckFeeUsd >= 0 && data.backgroundCheckFeeUsd <= 500 &&
+                 data.totalDueAtPickupUsd is int && data.totalDueAtPickupUsd >= 0 && data.totalDueAtPickupUsd <= 20000 &&
+                 data.rideshareEndorsementAcknowledged is bool &&
+                 data.sixMonthMinimumAcknowledged is bool &&
+                 data.conditionalBgCheckAuthorized is bool &&
+                 data.termsPrivacyCertified is bool &&
+                 (
+                   data.status != 'SUBMITTED' ||
+                   (
+                     data.licenseValidNonSuspended &&
+                     data.noDuiPast5Years &&
+                     data.noMajorAccidentsPast3Years &&
+                     data.mvrConsentAccepted &&
+                     data.rideshareEndorsementAcknowledged &&
+                     data.sixMonthMinimumAcknowledged &&
+                     data.conditionalBgCheckAuthorized &&
+                     data.termsPrivacyCertified
+                   )
+                 ) &&
+                 (!('reviewStage' in data) || data.reviewStage == null || data.reviewStage in ['DRAFT', 'SUBMITTED', 'MVR_SCREENING', 'FLEET_REVIEW', 'APPROVED', 'ACTION_NEEDED', 'WITHDRAWN']) &&
+                 (!('reviewerNote' in data) || data.reviewerNote == null || data.reviewerNote.size() <= 300) &&
+                 (!('mvrVerificationStatus' in data) || data.mvrVerificationStatus == null || data.mvrVerificationStatus in ['PENDING', 'PASSED', 'ACTION_NEEDED']) &&
+                 (!('withdrawnAt' in data) || data.withdrawnAt == null || isValidTimestamp(data.withdrawnAt)) &&
+                 (!('pickupChecklistIds' in data) || data.pickupChecklistIds.size() <= 10) &&
+                 (!('pickupScheduleNote' in data) || data.pickupScheduleNote.size() <= 160) &&
+                 (!('pickupSettlementConfirmed' in data) || data.pickupSettlementConfirmed is bool) &&
+                 (!('leasePaymentLogs' in data) || data.leasePaymentLogs.size() <= 100) &&
+                 (!('firstDueDateOffsetDays' in data) || (data.firstDueDateOffsetDays is int && data.firstDueDateOffsetDays >= 3 && data.firstDueDateOffsetDays <= 14)) &&
+                 (!('firstDueDateIso' in data) || data.firstDueDateIso.size() <= 16) &&
+                 (!('incomeCadence' in data) || data.incomeCadence in ['DAILY_GIG', 'WEEKLY', 'MID_CYCLE', 'BIWEEKLY']) &&
+                 (!('carriedForwardShortfallUsd' in data) || (data.carriedForwardShortfallUsd is int && data.carriedForwardShortfallUsd >= 0 && data.carriedForwardShortfallUsd <= 50000)) &&
+                 (!('lastShortfallNote' in data) || data.lastShortfallNote.size() <= 180) &&
+                 (!('insufficientFundsDeclaredAtIso' in data) || data.insufficientFundsDeclaredAtIso.size() <= 16) &&
+                 (!('achExceptionItems' in data) || data.achExceptionItems.size() <= 20) &&
+                 (!('bankInstitutionLabel' in data) || data.bankInstitutionLabel.size() <= 48) &&
+                 (!('bankAccountLast4' in data) || data.bankAccountLast4.size() <= 4) &&
+                 (!('paperMailEnabled' in data) || data.paperMailEnabled is bool) &&
+                 (!('paperMailScope' in data) || data.paperMailScope in ['BILLS', 'LEGAL', 'BOTH']) &&
+                 (!('paperMailRecipient' in data) || data.paperMailRecipient.size() <= 80) &&
+                 (!('paperMailStreet' in data) || data.paperMailStreet.size() <= 120) &&
+                 (!('paperMailUnit' in data) || data.paperMailUnit.size() <= 40) &&
+                 (!('paperMailCity' in data) || data.paperMailCity.size() <= 80) &&
+                 (!('paperMailState' in data) || data.paperMailState.size() <= 2) &&
+                 (!('paperMailZip' in data) || data.paperMailZip.size() <= 10) &&
+                 (!('paperMailStatus' in data) || data.paperMailStatus in ['NOT_REQUESTED', 'QUEUED', 'MAILED', 'DELIVERED']) &&
+                 (!('paperMailTrackingRef' in data) || data.paperMailTrackingRef.size() <= 32) &&
+                 (!('paperMailUpdatedIso' in data) || data.paperMailUpdatedIso.size() <= 20) &&
+                 isValidTimestamp(data.createdAt) &&
+                 isValidTimestamp(data.updatedAt);
+        }
+
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(applicationId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(applicationId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasOnly([
+                           'applicationId', 'userId', 'listingId', 'vehicleTitle', 'status', 'planType',
+                           'dateOfBirth', 'streetAddress', 'city', 'stateCode', 'zipCode',
+                           'driverLicenseNumber', 'licenseExpiration', 'licensePhotoBase64',
+                           'licenseValidNonSuspended', 'noDuiPast5Years', 'noMajorAccidentsPast3Years',
+                           'mvrConsentAccepted', 'movedRecentlyNote',
+                           'intendedUses', 'activeGigPlatforms', 'gigApprovalScreenshotBase64',
+                           'backgroundCheckFeeWaived', 'firstPeriodUsd', 'refundableDepositUsd',
+                           'backgroundCheckFeeUsd', 'totalDueAtPickupUsd',
+                           'rideshareEndorsementAcknowledged', 'sixMonthMinimumAcknowledged',
+                           'conditionalBgCheckAuthorized', 'termsPrivacyCertified',
+                           'reviewStage', 'reviewerNote', 'mvrVerificationStatus', 'withdrawnAt',
+                           'pickupChecklistIds', 'pickupScheduleNote', 'pickupSettlementConfirmed', 'leasePaymentLogs',
+                           'firstDueDateOffsetDays', 'firstDueDateIso', 'incomeCadence',
+                           'carriedForwardShortfallUsd', 'lastShortfallNote', 'insufficientFundsDeclaredAtIso',
+                           'achExceptionItems', 'bankInstitutionLabel', 'bankAccountLast4',
+                           'paperMailEnabled', 'paperMailScope', 'paperMailRecipient', 'paperMailStreet',
+                           'paperMailUnit', 'paperMailCity', 'paperMailState', 'paperMailZip',
+                           'paperMailStatus', 'paperMailTrackingRef', 'paperMailUpdatedIso',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidGigLeaseApp(incoming(), userId, applicationId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(applicationId) &&
+                         request.auth.uid == userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidGigLeaseApp(incoming(), userId, applicationId);
+      }
+
       // 1b. Browsing History Subcollection
       match /history/{listingId} {
         allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(listingId) && request.auth.uid == userId;
@@ -1542,7 +1659,10 @@ service cloud.firestore {
     }
 
     function isValidClosingRoomSignaturesAndNotary(data) {
-      return data.completedPaymentIds is list && data.completedPaymentIds.size() <= 20 &&
+      return data.completedPaymentIds is list && data.completedPaymentIds.size() <= 100 &&
+             (!('buyerSentPaymentIds' in data) || (data.buyerSentPaymentIds is list && data.buyerSentPaymentIds.size() <= 100)) &&
+             (!('sellerConfirmedPaymentIds' in data) || (data.sellerConfirmedPaymentIds is list && data.sellerConfirmedPaymentIds.size() <= 100)) &&
+             (!('paymentReferenceNotes' in data) || (data.paymentReferenceNotes is map && data.paymentReferenceNotes.size() <= 100)) &&
              data.completedSignatureIds is list && data.completedSignatureIds.size() <= 20 &&
              data.coSignerRequired is bool &&
              data.coSignerRoleName in ['CO_BUYER', 'GUARANTOR', 'CO_OWNER', 'PARENT_CUSTODIAN'] &&
@@ -1557,6 +1677,12 @@ service cloud.firestore {
              (!('payLaterTermMonths' in data) || (data.payLaterTermMonths is int && data.payLaterTermMonths >= 1 && data.payLaterTermMonths <= 84)) &&
              (!('payLaterCadence' in data) || data.payLaterCadence in ['Monthly', 'Every 2 Weeks', 'Weekly']) &&
              (!('payLaterNoteAgreementCode' in data) || data.payLaterNoteAgreementCode == null || (data.payLaterNoteAgreementCode is string && data.payLaterNoteAgreementCode.size() <= 60)) &&
+             (!('buyerNoteTypedSig' in data) || (data.buyerNoteTypedSig is string && data.buyerNoteTypedSig.size() <= 80)) &&
+             (!('buyerNoteSignedAt' in data) || data.buyerNoteSignedAt == null || (data.buyerNoteSignedAt is string && data.buyerNoteSignedAt.size() <= 40)) &&
+             (!('buyerNoteIntentAttested' in data) || data.buyerNoteIntentAttested is bool) &&
+             (!('sellerNoteTypedSig' in data) || (data.sellerNoteTypedSig is string && data.sellerNoteTypedSig.size() <= 80)) &&
+             (!('sellerNoteSignedAt' in data) || data.sellerNoteSignedAt == null || (data.sellerNoteSignedAt is string && data.sellerNoteSignedAt.size() <= 40)) &&
+             (!('sellerNoteIntentAttested' in data) || data.sellerNoteIntentAttested is bool) &&
              data.completionPercent is int && data.completionPercent >= 0 && data.completionPercent <= 100 &&
              data.remainingSignatures is int && data.remainingSignatures >= 0 &&
              data.roomStatus in ['ACTIVE', 'READY_TO_CLOSE', 'COMPLETED'] &&
@@ -1590,6 +1716,7 @@ service cloud.firestore {
                          'odometerMiles', 'odometerBrand', 'salePriceUsd', 'buyerName', 'sellerName',
                          'hasLienholder', 'lienPayoffUsd', 'paymentMethodName',
                          'completedPaymentIds', 'paymentTimestamps',
+                         'buyerSentPaymentIds', 'sellerConfirmedPaymentIds', 'paymentReferenceNotes',
                          'completedSignatureIds', 'signatureTimestamps',
                          'coSignerRequired', 'coSignerRoleName', 'coSignerName', 'coSignerContact',
                          'coSignerStatusName', 'coSignerTypedSig', 'coSignerApprovalCode', 'coSignerApprovedAt',
@@ -1599,6 +1726,8 @@ service cloud.firestore {
                          'payLaterEnabled', 'payLaterDownPaymentUsd', 'payLaterFinancedAmountUsd',
                          'payLaterTermMonths', 'payLaterCadence', 'payLaterInstallmentAmountUsd',
                          'payLaterTotalInstallments', 'payLaterCureGraceDays', 'payLaterNoteAgreementCode',
+                         'buyerNoteTypedSig', 'buyerNoteSignedAt', 'buyerNoteIntentAttested',
+                         'sellerNoteTypedSig', 'sellerNoteSignedAt', 'sellerNoteIntentAttested',
                          'completionPercent', 'remainingSignatures', 'estimatedMinutesRemaining',
                          'billOfSaleGeneratedAt', 'roomStatus', 'createdAt', 'updatedAt'
                        ]) &&
@@ -1609,7 +1738,10 @@ service cloud.firestore {
                        request.auth.uid in existing().participantIds &&
                        incoming().diff(existing()).addedKeys().hasOnly([
                          'listingId', 'coSignerApprovalCode', 'coSignerApprovedAt', 'billOfSaleGeneratedAt',
-                         'payLaterNoteAgreementCode'
+                         'payLaterNoteAgreementCode',
+                         'buyerSentPaymentIds', 'sellerConfirmedPaymentIds', 'paymentReferenceNotes',
+                         'buyerNoteTypedSig', 'buyerNoteSignedAt', 'buyerNoteIntentAttested',
+                         'sellerNoteTypedSig', 'sellerNoteSignedAt', 'sellerNoteIntentAttested'
                        ]) &&
                        isValidClosingRoom(incoming(), roomId) &&
                        incoming().roomId == existing().roomId &&

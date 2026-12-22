@@ -1754,6 +1754,9 @@ private fun ListingMessagingScaffold(
                     handoffClosingRoom = saved
                 }
             },
+            onSendSummaryToChat = { summary ->
+                onSendMessage(summary, null, false) { }
+            },
             onDismiss = { handoffClosingRoom = null }
         )
     }

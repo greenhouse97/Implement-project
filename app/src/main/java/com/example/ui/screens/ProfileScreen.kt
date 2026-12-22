@@ -71,6 +71,7 @@ import com.example.R
 import com.example.auth.AuthHelper
 import com.example.data.model.CarListing
 import com.example.data.model.FirstTimeTitleComplianceEngine
+import com.example.data.model.GigLeaseApplication
 import com.example.data.model.JurisdictionRegistrationEngine
 import com.example.data.model.SellerTitlePrep
 import com.example.data.model.UiState
@@ -78,6 +79,13 @@ import com.example.ui.components.DriverLicenseVerificationDialog
 import com.example.ui.components.EditActiveListingDialog
 import com.example.ui.components.BrandLogoBadge
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FinancingLandingScreen
+import com.example.ui.components.FinancingOptionsHubCard
+import com.example.ui.components.GigLeaseApplicationScreen
+import com.example.ui.components.GigLeaseHubCard
+import com.example.ui.components.GigLeasePickupPaymentScreen
+import com.example.ui.components.GigLeaseStatusAlertBanner
+import com.example.ui.components.GigLeaseTrackingDashboardScreen
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.ProfileHubHelpers
 import com.example.ui.components.ProfileReceivedMessageCard
@@ -183,6 +191,13 @@ fun ProfileScreen(
     val myListings = (myListingsState as? UiState.Success)?.data.orEmpty()
     val sellerTitlePreps by viewModel.sellerTitlePreps.collectAsStateWithLifecycle()
     val closingRooms by viewModel.closingRooms.collectAsStateWithLifecycle()
+    val gigLeaseApplicationsState by viewModel.gigLeaseApplicationsState.collectAsStateWithLifecycle()
+    val gigLeaseSaveState by viewModel.gigLeaseSaveState.collectAsStateWithLifecycle()
+    val activeGigLeaseAlert by viewModel.activeGigLeaseAlert.collectAsStateWithLifecycle()
+    var activeGigLeaseApp by remember { mutableStateOf<GigLeaseApplication?>(null) }
+    var showGigLeaseDashboard by remember { mutableStateOf(false) }
+    var showFinancingOverview by remember { mutableStateOf(false) }
+    var activePickupAppId by remember { mutableStateOf<String?>(null) }
     val outStateImportPrepsState by viewModel.outStateImportPrepsState.collectAsStateWithLifecycle()
     val outStateImportPreps = (outStateImportPrepsState as? UiState.Success)?.data.orEmpty()
     var activeOutStatePrepForSheet by remember { mutableStateOf<OutStateImportPrep?>(null) }
@@ -360,6 +375,38 @@ fun ProfileScreen(
                         activeProfileWizardRoomId = ""
                     }
                 )
+            }
+
+            // Live Status Change Banner (ACTION_NEEDED / APPROVED)
+            item(key = "gig_lease_alert_banner") {
+                GigLeaseStatusAlertBanner(
+                    alert = activeGigLeaseAlert,
+                    onOpenTracker = {
+                        viewModel.dismissGigLeaseAlert()
+                        showGigLeaseDashboard = true
+                    },
+                    onDismiss = { viewModel.dismissGigLeaseAlert() }
+                )
+            }
+
+            // Rent-to-Own & Gig-Approval Compact Tracker Card (visible in Overview & Buyer modes)
+            if (showBuyerSections) {
+                item {
+                    GigLeaseHubCard(
+                        applicationsState = gigLeaseApplicationsState,
+                        onOpenTracker = { showGigLeaseDashboard = true },
+                        onStartNew = {
+                            viewModel.resetGigLeaseSaveState()
+                            activeGigLeaseApp = viewModel.createDraftGigLeaseApplication(city = city)
+                        },
+                        onRetry = { viewModel.retryGigLeaseApplications() }
+                    )
+                }
+                item(key = "financing_options_hub_card") {
+                    FinancingOptionsHubCard(
+                        onOpenOverview = { showFinancingOverview = true }
+                    )
+                }
             }
 
             // SELLER HUB: Verification Prompt + Manage Active & Sold Listings
@@ -1039,6 +1086,137 @@ fun ProfileScreen(
             },
             onDismiss = { activeProfileWizardRoomId = null }
         )
+    }
+
+    if (showGigLeaseDashboard) {
+        GigLeaseTrackingDashboardScreen(
+            applicationsState = gigLeaseApplicationsState,
+            onStartNew = {
+                viewModel.resetGigLeaseSaveState()
+                activeGigLeaseApp = viewModel.createDraftGigLeaseApplication(city = city)
+            },
+            onOpenApplication = { app ->
+                viewModel.resetGigLeaseSaveState()
+                activeGigLeaseApp = app
+            },
+            onOpenPickupPayments = { app ->
+                activePickupAppId = app.effectiveId()
+            },
+            onDuplicateAsDraft = { source ->
+                viewModel.resetGigLeaseSaveState()
+                activeGigLeaseApp = viewModel.duplicateGigLeaseAsDraft(source)
+            },
+            onWithdrawApplication = { target ->
+                viewModel.withdrawGigLeaseApplication(target.effectiveId())
+            },
+            onDeleteDraft = { target ->
+                viewModel.deleteGigLeaseApplication(target.effectiveId())
+            },
+            onRetry = { viewModel.retryGigLeaseApplications() },
+            onDismiss = { showGigLeaseDashboard = false }
+        )
+    }
+
+    if (showFinancingOverview) {
+        FinancingLandingScreen(
+            onCheckOptions = {
+                showFinancingOverview = false
+                viewModel.resetGigLeaseSaveState()
+                activeGigLeaseApp = viewModel.createDraftGigLeaseApplication(city = city)
+            },
+            onCheckOptionsWithPreCheck = { preCheck ->
+                showFinancingOverview = false
+                viewModel.resetGigLeaseSaveState()
+                activeGigLeaseApp = viewModel.createDraftGigLeaseApplication(city = city).copy(
+                    dateOfBirth = preCheck.dateOfBirth,
+                    stateCode = preCheck.stateCode,
+                    driverLicenseNumber = preCheck.driverLicenseNumber,
+                    licenseExpiration = preCheck.licenseExpiration,
+                    licenseValidNonSuspended = preCheck.licenseValidNonSuspended,
+                    noDuiPast5Years = preCheck.noDuiPast5Years,
+                    noMajorAccidentsPast3Years = preCheck.noMajorAccidentsPast3Years
+                )
+            },
+            onDismiss = { showFinancingOverview = false }
+        )
+    }
+
+    val openGigLeaseApp = activeGigLeaseApp
+    if (openGigLeaseApp != null) {
+        GigLeaseApplicationScreen(
+            initialApplication = openGigLeaseApp,
+            saveState = gigLeaseSaveState,
+            onSaveApplication = { updated, submitForReview, callback ->
+                viewModel.saveGigLeaseApplication(
+                    application = updated,
+                    submitForReview = submitForReview,
+                    onResult = { res ->
+                        callback(res)
+                        if (res.isSuccess && submitForReview) {
+                            activeGigLeaseApp = null
+                        } else if (res.isSuccess) {
+                            res.getOrNull()?.let { activeGigLeaseApp = it }
+                        }
+                    }
+                )
+            },
+            onDismiss = { activeGigLeaseApp = null }
+        )
+    }
+
+    val targetPickupId = activePickupAppId
+    if (targetPickupId != null) {
+        val livePickupApp = (gigLeaseApplicationsState as? UiState.Success)?.data
+            ?.firstOrNull { it.effectiveId() == targetPickupId }
+        if (livePickupApp != null) {
+            GigLeasePickupPaymentScreen(
+                application = livePickupApp,
+                onSavePickupProgress = { ids, note, confirmed ->
+                    viewModel.saveGigLeasePickupProgress(
+                        applicationId = livePickupApp.effectiveId(),
+                        completedChecklistIds = ids,
+                        pickupScheduleNote = note,
+                        pickupSettlementConfirmed = confirmed
+                    )
+                },
+                onLogPayment = { amountUsd, daysCovered, note ->
+                    viewModel.logGigLeasePayment(
+                        application = livePickupApp,
+                        amountUsd = amountUsd,
+                        daysCovered = daysCovered,
+                        referenceNote = note
+                    )
+                },
+                onRemovePayment = { paymentId ->
+                    viewModel.removeGigLeasePayment(
+                        application = livePickupApp,
+                        paymentId = paymentId
+                    )
+                },
+                onLogFlexiblePayment = { submission ->
+                    viewModel.logFlexibleGigLeasePayment(
+                        application = livePickupApp,
+                        submission = submission
+                    )
+                },
+                onSaveAchDecisions = { items, carriedUsd, message ->
+                    viewModel.saveAchExceptionDecisions(
+                        application = livePickupApp,
+                        items = items,
+                        carriedForwardShortfallUsd = carriedUsd,
+                        successMessage = message
+                    )
+                },
+                onSavePaperMail = { prefs, message ->
+                    viewModel.saveGigLeasePaperMail(
+                        application = livePickupApp,
+                        preferences = prefs,
+                        successMessage = message
+                    )
+                },
+                onDismiss = { activePickupAppId = null }
+            )
+        }
     }
 }
 

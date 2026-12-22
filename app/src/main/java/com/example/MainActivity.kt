@@ -60,6 +60,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.firebase.configureAppCheck
 import com.example.data.repository.ClosingRoomRepository
+import com.example.data.repository.GigLeaseApplicationRepository
 import com.example.data.repository.ListingRepository
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
@@ -84,6 +85,7 @@ import com.example.ui.screens.LiveSupportScreen
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SavedScreen
+import com.example.ui.components.GigLeaseStatusAlertBanner
 import com.example.ui.screens.IncomingVideoCallBanner
 import com.example.ui.screens.VideoCallScreen
 import com.example.ui.theme.DriveLocalTheme
@@ -208,7 +210,8 @@ private fun AuthenticatedApp(currentUserId: String) {
                     auctionRepository = com.example.data.repository.AuctionRepository(db),
                     sellerTitlePrepRepository = SellerTitlePrepRepository(db),
                     outStateImportPrepRepository = OutStateImportPrepRepository(db),
-                    closingRoomRepository = ClosingRoomRepository(db)
+                    closingRoomRepository = ClosingRoomRepository(db),
+                    gigLeaseApplicationRepository = GigLeaseApplicationRepository(db)
                 )
             }
         }
@@ -223,6 +226,7 @@ private fun AuthenticatedApp(currentUserId: String) {
     val actionMessage by mainViewModel.actionMessage.collectAsStateWithLifecycle()
     val userProfile by mainViewModel.userProfile.collectAsStateWithLifecycle()
     val incomingCalls by mainViewModel.incomingCalls.collectAsStateWithLifecycle()
+    val activeGigLeaseAlert by mainViewModel.activeGigLeaseAlert.collectAsStateWithLifecycle()
 
     LaunchedEffect(actionMessage) {
         val msg = actionMessage ?: return@LaunchedEffect
@@ -659,6 +663,28 @@ private fun AuthenticatedApp(currentUserId: String) {
                     onDecline = {
                         mainViewModel.declineIncomingCall(activeIncomingCall.id)
                     }
+                )
+            }
+        }
+        if (activeIncomingCall == null && activeGigLeaseAlert != null && currentRoute != ROUTE_PROFILE && currentRoute != ROUTE_VIDEO_CALL) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                GigLeaseStatusAlertBanner(
+                    alert = activeGigLeaseAlert,
+                    onOpenTracker = {
+                        mainViewModel.dismissGigLeaseAlert()
+                        navController.navigate(ROUTE_PROFILE) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onDismiss = { mainViewModel.dismissGigLeaseAlert() }
                 )
             }
         }

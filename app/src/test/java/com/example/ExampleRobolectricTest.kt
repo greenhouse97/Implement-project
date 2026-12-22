@@ -12,6 +12,17 @@ import com.example.data.model.FinancingMode
 import com.example.data.model.FirstTimeTitleComplianceEngine
 import com.example.data.model.FirestorePage
 import com.example.data.model.GigAgreementDraft
+import com.example.data.model.GigIntendedUse
+import com.example.data.model.GigLeaseApplication
+import com.example.data.model.GigLeaseApplicationStatus
+import com.example.data.model.GigLeaseEngine
+import com.example.data.model.GigLeaseFilterChip
+import com.example.data.model.GigLeasePaymentLog
+import com.example.data.model.GigLeasePickupPaymentEngine
+import com.example.data.model.GigLeasePlanType
+import com.example.data.model.GigLeaseTimelineTone
+import com.example.data.model.GigLeaseTrackingEngine
+import com.example.data.model.GigPlatformOption
 import com.example.data.model.OutStateImportComplianceEngine
 import com.example.data.model.TransferType
 import com.example.data.model.GigAgreementMode
@@ -83,6 +94,8 @@ import com.example.data.remote.NhtsaVinApiResponse
 import com.example.data.remote.NhtsaVinResultItem
 import com.example.data.remote.SellerVerificationService
 import com.example.data.remote.VinLookupService
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import com.example.data.remote.VinValidator
 import com.example.data.repository.TransitInsuranceRepository
 import com.example.notifications.LocalNotificationHelper
@@ -3836,5 +3849,546 @@ class ExampleRobolectricTest {
     assertEquals(36, room.payLaterTotalInstallments)
     assertEquals(7, room.payLaterCureGraceDays)
     assertEquals(schedule.agreementCode, room.payLaterNoteAgreementCode)
+  }
+
+  @Test
+  fun closingStageMapping_mapsAllLegacyNineStepsIntoFiveGuidedStages() {
+    assertEquals(com.example.data.model.ClosingStage.DEAL_RULES, com.example.data.model.ClosingStage.fromLegacyStep(0))
+    assertEquals(com.example.data.model.ClosingStage.DEAL_RULES, com.example.data.model.ClosingStage.fromLegacyStep(1))
+    assertEquals(com.example.data.model.ClosingStage.PAYMENT, com.example.data.model.ClosingStage.fromLegacyStep(2))
+    assertEquals(com.example.data.model.ClosingStage.SIGN_CONFIRM, com.example.data.model.ClosingStage.fromLegacyStep(3))
+    assertEquals(com.example.data.model.ClosingStage.EXTRAS, com.example.data.model.ClosingStage.fromLegacyStep(4))
+    assertEquals(com.example.data.model.ClosingStage.EXTRAS, com.example.data.model.ClosingStage.fromLegacyStep(5))
+    assertEquals(com.example.data.model.ClosingStage.EXTRAS, com.example.data.model.ClosingStage.fromLegacyStep(6))
+    assertEquals(com.example.data.model.ClosingStage.EXTRAS, com.example.data.model.ClosingStage.fromLegacyStep(7))
+    assertEquals(com.example.data.model.ClosingStage.PACKET, com.example.data.model.ClosingStage.fromLegacyStep(8))
+    assertEquals(5, com.example.data.model.ClosingStage.all.size)
+  }
+
+  @Test
+  fun dualPartyPaymentHandshake_transitionsFromDueToSentToVerifiedPaidAndSupportsUndo() {
+    val engine = com.example.data.model.ClosingConfirmationEngine
+    val id = "pm_down_payment"
+
+    assertEquals(
+      com.example.data.model.MilestoneConfirmationState.DUE,
+      engine.resolveMilestoneState(id, emptySet(), emptySet(), emptySet())
+    )
+
+    // Buyer marks sent with optional reference note -> Waiting on Seller, NOT yet completed
+    val afterSent = engine.markBuyerSent(
+      milestoneId = id,
+      referenceNote = "Cashier check #4021",
+      buyerSentIds = emptySet(),
+      sellerConfirmedIds = emptySet(),
+      completedIds = emptySet(),
+      timestamps = emptyMap(),
+      referenceNotes = emptyMap(),
+      stamp = "Dec 21, 2026 · 10:00 AM"
+    )
+    assertEquals(
+      com.example.data.model.MilestoneConfirmationState.BUYER_SENT,
+      engine.resolveMilestoneState(id, afterSent.buyerSentIds, afterSent.sellerConfirmedIds, afterSent.completedIds)
+    )
+    assertFalse(afterSent.completedIds.contains(id))
+    assertEquals("Cashier check #4021", afterSent.referenceNotes[id])
+
+    // Seller confirms receipt -> Verified Paid and completed
+    val afterConfirm = engine.markSellerConfirmed(
+      milestoneId = id,
+      buyerSentIds = afterSent.buyerSentIds,
+      sellerConfirmedIds = afterSent.sellerConfirmedIds,
+      completedIds = afterSent.completedIds,
+      timestamps = afterSent.timestamps,
+      referenceNotes = afterSent.referenceNotes,
+      stamp = "Dec 21, 2026 · 10:15 AM"
+    )
+    assertEquals(
+      com.example.data.model.MilestoneConfirmationState.VERIFIED_PAID,
+      engine.resolveMilestoneState(id, afterConfirm.buyerSentIds, afterConfirm.sellerConfirmedIds, afterConfirm.completedIds)
+    )
+    assertTrue(afterConfirm.completedIds.contains(id))
+
+    // Undo resets cleanly back to DUE
+    val afterUndo = engine.undoMilestone(
+      milestoneId = id,
+      buyerSentIds = afterConfirm.buyerSentIds,
+      sellerConfirmedIds = afterConfirm.sellerConfirmedIds,
+      completedIds = afterConfirm.completedIds,
+      timestamps = afterConfirm.timestamps,
+      referenceNotes = afterConfirm.referenceNotes
+    )
+    assertEquals(
+      com.example.data.model.MilestoneConfirmationState.DUE,
+      engine.resolveMilestoneState(id, afterUndo.buyerSentIds, afterUndo.sellerConfirmedIds, afterUndo.completedIds)
+    )
+    assertTrue(afterUndo.referenceNotes.isEmpty())
+
+    // Legacy completed-only room resolves as VERIFIED_PAID for backward compatibility
+    assertEquals(
+      com.example.data.model.MilestoneConfirmationState.VERIFIED_PAID,
+      engine.resolveMilestoneState(id, emptySet(), emptySet(), setOf(id))
+    )
+  }
+
+  @Test
+  fun packetTabsAndNoteSignatures_gatePromissoryTabAndRequireIntentAttestation() {
+    val engine = com.example.data.model.ClosingConfirmationEngine
+    assertEquals(
+      listOf(
+        com.example.data.model.ClosingPacketTab.BILL_OF_SALE,
+        com.example.data.model.ClosingPacketTab.AUDIT_LOG
+      ),
+      engine.packetTabs(payLaterEnabled = false)
+    )
+    assertEquals(
+      listOf(
+        com.example.data.model.ClosingPacketTab.BILL_OF_SALE,
+        com.example.data.model.ClosingPacketTab.PROMISSORY_NOTE,
+        com.example.data.model.ClosingPacketTab.AUDIT_LOG
+      ),
+      engine.packetTabs(payLaterEnabled = true)
+    )
+
+    val unattested = com.example.data.model.NoteSignatureSnapshot(
+      buyerTypedSig = "/s/ Bob Buyer",
+      buyerIntentAttested = false,
+      sellerTypedSig = "/s/ Alice Seller",
+      sellerIntentAttested = true
+    )
+    assertFalse(unattested.buyerSigned)
+    assertTrue(unattested.sellerSigned)
+    assertFalse(unattested.bothSigned)
+    assertEquals(1, unattested.signedCount)
+
+    val bothSigned = unattested.copy(buyerIntentAttested = true, buyerSignedAt = "Dec 21, 2026")
+    assertTrue(bothSigned.bothSigned)
+    assertEquals(2, bothSigned.signedCount)
+
+    val summary = engine.formatDualSignedNoteChatMessage(
+      roomCode = "CR-CANV-1024",
+      vehicleTitle = "2020 Honda Accord EX-L",
+      agreementCode = "PN-18000-36M",
+      principalFinancedUsd = 18_000L,
+      periodicAmountUsd = 500L,
+      cadence = "Monthly",
+      totalInstallments = 36,
+      noteSignatures = bothSigned
+    )
+    assertTrue(summary.contains("Signed by Buyer & Seller (2/2)"))
+    assertTrue(summary.contains("Seller holds physical title until full payoff"))
+  }
+
+  @Test
+  fun coachPrompt_adaptsNextActionForBuyerAndSellerTurns() {
+    val engine = com.example.data.model.ClosingConfirmationEngine
+    val milestones = listOf(
+      com.example.data.model.PaymentMilestoneItem(
+        id = "pm_down",
+        title = "Down Payment",
+        detail = "Due at pickup",
+        amountUsd = 2_000L,
+        isVerificationStep = false
+      )
+    )
+
+    val sellerConfirmPrompt = engine.buildCoachPrompt(
+      role = com.example.data.model.ClosingPartyRole.SELLER,
+      payLaterEnabled = true,
+      paymentMilestones = milestones,
+      buyerSentIds = setOf("pm_down"),
+      sellerConfirmedIds = emptySet(),
+      legacyCompletedIds = emptySet(),
+      remainingBillSignatures = 1,
+      noteSignatures = com.example.data.model.NoteSignatureSnapshot(),
+      coSignerPending = false,
+      notaryPending = false,
+      billOfSaleGeneratedAt = null
+    )
+    assertTrue(sellerConfirmPrompt.isYourTurn)
+    assertEquals(com.example.data.model.ClosingStage.PAYMENT, sellerConfirmPrompt.targetStage)
+    assertTrue(sellerConfirmPrompt.headline.contains("confirm Down Payment"))
+
+    val buyerWaitingPrompt = engine.buildCoachPrompt(
+      role = com.example.data.model.ClosingPartyRole.BUYER,
+      payLaterEnabled = true,
+      paymentMilestones = milestones,
+      buyerSentIds = setOf("pm_down"),
+      sellerConfirmedIds = emptySet(),
+      legacyCompletedIds = emptySet(),
+      remainingBillSignatures = 1,
+      noteSignatures = com.example.data.model.NoteSignatureSnapshot(),
+      coSignerPending = false,
+      notaryPending = false,
+      billOfSaleGeneratedAt = null
+    )
+    assertFalse(buyerWaitingPrompt.isYourTurn)
+    assertTrue(buyerWaitingPrompt.headline.contains("Waiting on seller"))
+
+    val signNotePrompt = engine.buildCoachPrompt(
+      role = com.example.data.model.ClosingPartyRole.BUYER,
+      payLaterEnabled = true,
+      paymentMilestones = milestones,
+      buyerSentIds = setOf("pm_down"),
+      sellerConfirmedIds = setOf("pm_down"),
+      legacyCompletedIds = setOf("pm_down"),
+      remainingBillSignatures = 0,
+      noteSignatures = com.example.data.model.NoteSignatureSnapshot(),
+      coSignerPending = false,
+      notaryPending = false,
+      billOfSaleGeneratedAt = null
+    )
+    assertTrue(signNotePrompt.isYourTurn)
+    assertEquals(com.example.data.model.ClosingStage.SIGN_CONFIRM, signNotePrompt.targetStage)
+    assertTrue(signNotePrompt.headline.contains("sign the Promissory Note"))
+  }
+
+  @Test
+  fun gigLeaseEngine_validatesMinimumAge21AndDateFormats() {
+    val today = java.util.Calendar.getInstance().apply {
+      clear()
+      set(2026, java.util.Calendar.DECEMBER, 21)
+    }
+    assertEquals(21, GigLeaseEngine.calculateAgeYears("12/21/2005", today))
+    assertTrue(GigLeaseEngine.meetsMinimumAge21("12/21/2005", today))
+    assertTrue(GigLeaseEngine.meetsMinimumAge21("2005-12-21", today))
+
+    // Day before 21st birthday -> 20 years old -> rejected
+    assertEquals(20, GigLeaseEngine.calculateAgeYears("12/22/2005", today))
+    assertFalse(GigLeaseEngine.meetsMinimumAge21("12/22/2005", today))
+
+    // Invalid calendar dates / malformed inputs -> rejected
+    assertNull(GigLeaseEngine.calculateAgeYears("02/30/2000", today))
+    assertNull(GigLeaseEngine.calculateAgeYears("not-a-date", today))
+    assertFalse(GigLeaseEngine.meetsMinimumAge21("", today))
+  }
+
+  @Test
+  fun gigLeaseEngine_computesBackgroundCheckWaiverOnlyWithProofAndQualifyingPlatform() {
+    assertFalse(
+      GigLeaseEngine.qualifiesForBackgroundFeeWaiver(
+        selectedPlatformKeys = listOf(GigPlatformOption.UBER.key),
+        hasApprovalScreenshot = false
+      )
+    )
+    assertFalse(
+      GigLeaseEngine.qualifiesForBackgroundFeeWaiver(
+        selectedPlatformKeys = listOf(GigPlatformOption.OTHER.key),
+        hasApprovalScreenshot = true
+      )
+    )
+    assertFalse(
+      GigLeaseEngine.qualifiesForBackgroundFeeWaiver(
+        selectedPlatformKeys = emptyList(),
+        hasApprovalScreenshot = true
+      )
+    )
+    assertTrue(
+      GigLeaseEngine.qualifiesForBackgroundFeeWaiver(
+        selectedPlatformKeys = listOf(GigPlatformOption.AMAZON_FLEX.key),
+        hasApprovalScreenshot = true
+      )
+    )
+    assertTrue(
+      GigLeaseEngine.qualifiesForBackgroundFeeWaiver(
+        selectedPlatformKeys = listOf(GigPlatformOption.OTHER.key, GigPlatformOption.LYFT.key),
+        hasApprovalScreenshot = true
+      )
+    )
+  }
+
+  @Test
+  fun gigLeaseEngine_calculatesExactDueAtPickupLedgerForAllPlans() {
+    // Ownership Weekly: $395 + $250 = $645 waived / $685 with $40 BG check
+    val weeklyWaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.OWNERSHIP_WEEKLY, backgroundCheckWaived = true)
+    assertEquals(395L, weeklyWaived.firstPeriodUsd)
+    assertEquals(250L, weeklyWaived.refundableDepositUsd)
+    assertEquals(0L, weeklyWaived.backgroundCheckFeeUsd)
+    assertEquals(645L, weeklyWaived.totalDueAtPickupUsd)
+
+    val weeklyUnwaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.OWNERSHIP_WEEKLY, backgroundCheckWaived = false)
+    assertEquals(40L, weeklyUnwaived.backgroundCheckFeeUsd)
+    assertEquals(685L, weeklyUnwaived.totalDueAtPickupUsd)
+
+    // Ownership Pay As You Earn: $645 waived / $685 unwaived
+    val payeWaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.OWNERSHIP_PAY_AS_YOU_EARN, backgroundCheckWaived = true)
+    assertEquals(645L, payeWaived.totalDueAtPickupUsd)
+    assertTrue(payeWaived.plan.transfersTitle)
+
+    val payeUnwaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.OWNERSHIP_PAY_AS_YOU_EARN, backgroundCheckWaived = false)
+    assertEquals(685L, payeUnwaived.totalDueAtPickupUsd)
+
+    // 6-Month Lease: $415 + $250 = $665 waived / $705 unwaived
+    val leaseWaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.LEASE_SIX_MONTH, backgroundCheckWaived = true)
+    assertEquals(415L, leaseWaived.firstPeriodUsd)
+    assertEquals(665L, leaseWaived.totalDueAtPickupUsd)
+    assertFalse(leaseWaived.plan.transfersTitle)
+
+    val leaseUnwaived = GigLeaseEngine.calculateLedger(GigLeasePlanType.LEASE_SIX_MONTH, backgroundCheckWaived = false)
+    assertEquals(705L, leaseUnwaived.totalDueAtPickupUsd)
+  }
+
+  @Test
+  fun gigLeaseEngine_enforcesStepAAndFinalSubmissionConsents() {
+    val today = java.util.Calendar.getInstance().apply {
+      clear()
+      set(2026, java.util.Calendar.DECEMBER, 21)
+    }
+    val validApp = GigLeaseApplication(
+      applicationId = "gig_test_1",
+      userId = "user_1",
+      dateOfBirth = "05/10/1995",
+      streetAddress = "123 Civic Way",
+      city = "Austin",
+      stateCode = "TX",
+      zipCode = "78701",
+      driverLicenseNumber = "DL1234567",
+      licenseExpiration = "08/2029",
+      licensePhotoBase64 = "aGVsbG8=",
+      licenseValidNonSuspended = true,
+      noDuiPast5Years = true,
+      noMajorAccidentsPast3Years = true,
+      mvrConsentAccepted = true,
+      intendedUses = listOf(GigIntendedUse.RIDESHARE.key),
+      activeGigPlatforms = listOf(GigPlatformOption.UBER.key),
+      rideshareEndorsementAcknowledged = true,
+      sixMonthMinimumAcknowledged = true,
+      conditionalBgCheckAuthorized = true,
+      termsPrivacyCertified = true
+    )
+
+    assertNull(GigLeaseEngine.validateStepA(validApp, today))
+    assertNull(GigLeaseEngine.validateStepB(validApp))
+    assertNull(GigLeaseEngine.validateSubmission(validApp, today))
+
+    assertNotNull(GigLeaseEngine.validateStepA(validApp.copy(dateOfBirth = "05/10/2010"), today))
+    assertNotNull(GigLeaseEngine.validateStepA(validApp.copy(licensePhotoBase64 = null), today))
+    assertNotNull(GigLeaseEngine.validateStepA(validApp.copy(mvrConsentAccepted = false), today))
+    assertNotNull(GigLeaseEngine.validateStepB(validApp.copy(intendedUses = emptyList())))
+    assertNotNull(GigLeaseEngine.validateSubmission(validApp.copy(rideshareEndorsementAcknowledged = false), today))
+    assertNotNull(GigLeaseEngine.validateSubmission(validApp.copy(sixMonthMinimumAcknowledged = false), today))
+    assertNotNull(GigLeaseEngine.validateSubmission(validApp.copy(conditionalBgCheckAuthorized = false), today))
+    assertNotNull(GigLeaseEngine.validateSubmission(validApp.copy(termsPrivacyCertified = false), today))
+  }
+
+  @Test
+  fun gigLeaseTrackingEngine_computesCountsPriorityOrderAndFilterMatches() {
+    val older = com.google.firebase.Timestamp(1_700_000_000L, 0)
+    val newer = com.google.firebase.Timestamp(1_700_050_000L, 0)
+    val apps = listOf(
+      GigLeaseApplication(applicationId = "app_withdrawn", status = GigLeaseApplicationStatus.WITHDRAWN.key, updatedAt = newer),
+      GigLeaseApplication(applicationId = "app_draft", status = GigLeaseApplicationStatus.DRAFT.key, updatedAt = newer),
+      GigLeaseApplication(applicationId = "app_sub_old", status = GigLeaseApplicationStatus.SUBMITTED.key, updatedAt = older),
+      GigLeaseApplication(applicationId = "app_sub_new", status = GigLeaseApplicationStatus.SUBMITTED.key, updatedAt = newer),
+      GigLeaseApplication(applicationId = "app_action", status = GigLeaseApplicationStatus.ACTION_NEEDED.key, updatedAt = older),
+      GigLeaseApplication(applicationId = "app_approved", status = GigLeaseApplicationStatus.APPROVED.key, updatedAt = newer)
+    )
+
+    val counts = GigLeaseTrackingEngine.computeCounts(apps)
+    assertEquals(6, counts.allCount)
+    assertEquals(1, counts.actionNeededCount)
+    assertEquals(2, counts.inReviewCount)
+    assertEquals(1, counts.approvedCount)
+    assertEquals(1, counts.draftCount)
+    assertEquals(1, counts.withdrawnCount)
+    assertEquals(2, counts.countFor(GigLeaseFilterChip.IN_REVIEW))
+    assertTrue(GigLeaseTrackingEngine.hasActiveLiveReview(apps))
+
+    val sortedIds = GigLeaseTrackingEngine.sortByPriority(apps).map { it.applicationId }
+    assertEquals(
+      listOf("app_action", "app_sub_new", "app_sub_old", "app_approved", "app_draft", "app_withdrawn"),
+      sortedIds
+    )
+    assertEquals("app_action", GigLeaseTrackingEngine.topPriorityApplication(apps)?.applicationId)
+
+    assertEquals(
+      listOf("app_sub_new", "app_sub_old"),
+      GigLeaseTrackingEngine.filterApplications(apps, GigLeaseFilterChip.IN_REVIEW).map { it.applicationId }
+    )
+    assertEquals(
+      listOf("app_withdrawn"),
+      GigLeaseTrackingEngine.filterApplications(apps, GigLeaseFilterChip.WITHDRAWN).map { it.applicationId }
+    )
+  }
+
+  @Test
+  fun gigLeaseTrackingEngine_buildsFourStageTimelinesAcrossAllStatusesAndStages() {
+    val draftTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(applicationId = "a1", status = GigLeaseApplicationStatus.DRAFT.key)
+    )
+    assertEquals(4, draftTl.steps.size)
+    assertEquals(GigLeaseTimelineTone.NEUTRAL, draftTl.tone)
+
+    val queuedTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(applicationId = "a2", status = GigLeaseApplicationStatus.SUBMITTED.key, reviewStage = "SUBMITTED")
+    )
+    assertEquals(0.30f, queuedTl.progressFraction, 0.001f)
+    assertEquals(GigLeaseTimelineTone.COBALT, queuedTl.tone)
+
+    val fleetTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(
+        applicationId = "a3",
+        status = GigLeaseApplicationStatus.SUBMITTED.key,
+        reviewStage = "FLEET_REVIEW",
+        backgroundCheckFeeWaived = true
+      )
+    )
+    assertEquals(0.75f, fleetTl.progressFraction, 0.001f)
+    assertTrue(fleetTl.steps[2].detail.contains("$40 waived"))
+
+    val actionTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(
+        applicationId = "a4",
+        status = GigLeaseApplicationStatus.ACTION_NEEDED.key,
+        reviewerNote = "Upload clearer driver's license photo."
+      )
+    )
+    assertEquals(GigLeaseTimelineTone.AMBER, actionTl.tone)
+    assertEquals("Upload clearer driver's license photo.", actionTl.subtitle)
+
+    val approvedTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(applicationId = "a5", status = GigLeaseApplicationStatus.APPROVED.key)
+    )
+    assertEquals(1.0f, approvedTl.progressFraction, 0.001f)
+    assertEquals(GigLeaseTimelineTone.EMERALD, approvedTl.tone)
+    assertTrue(approvedTl.steps.all { it.completed })
+
+    val withdrawnTl = GigLeaseTrackingEngine.buildTimeline(
+      GigLeaseApplication(applicationId = "a6", status = GigLeaseApplicationStatus.WITHDRAWN.key)
+    )
+    assertEquals(GigLeaseTimelineTone.NEUTRAL, withdrawnTl.tone)
+    assertFalse(GigLeaseTrackingEngine.hasActiveLiveReview(
+      listOf(GigLeaseApplication(applicationId = "a6", status = GigLeaseApplicationStatus.WITHDRAWN.key))
+    ))
+  }
+
+  @Test
+  fun gigLeaseTrackingEngine_formatsRelativeTimestampsAndWithdrawEligibility() {
+    val nowMs = 1_700_086_400_000L
+    val justNow = com.google.firebase.Timestamp(nowMs / 1000L, 0)
+    val fiveMinAgo = com.google.firebase.Timestamp((nowMs - 5 * 60_000L) / 1000L, 0)
+    val twoHoursAgo = com.google.firebase.Timestamp((nowMs - 2 * 3_600_000L) / 1000L, 0)
+    assertEquals("Just now", GigLeaseTrackingEngine.formatRelativeUpdated(justNow, nowMs))
+    assertEquals("5m ago", GigLeaseTrackingEngine.formatRelativeUpdated(fiveMinAgo, nowMs))
+    assertEquals("2h ago", GigLeaseTrackingEngine.formatRelativeUpdated(twoHoursAgo, nowMs))
+
+    assertTrue(GigLeaseApplication(status = GigLeaseApplicationStatus.SUBMITTED.key).canWithdraw())
+    assertTrue(GigLeaseApplication(status = GigLeaseApplicationStatus.ACTION_NEEDED.key).canWithdraw())
+    assertFalse(GigLeaseApplication(status = GigLeaseApplicationStatus.DRAFT.key).canWithdraw())
+    assertFalse(GigLeaseApplication(status = GigLeaseApplicationStatus.APPROVED.key).canWithdraw())
+    assertFalse(GigLeaseApplication(status = GigLeaseApplicationStatus.WITHDRAWN.key).canWithdraw())
+  }
+
+  @Test
+  fun gigLeasePickupPaymentEngine_detectsOnlyLiveTransitionsIntoApprovedOrActionNeeded() {
+    val subApp = GigLeaseApplication(applicationId = "a1", vehicleTitle = "2022 Corolla", status = GigLeaseApplicationStatus.SUBMITTED.key)
+    val approvedApp = subApp.copy(status = GigLeaseApplicationStatus.APPROVED.key)
+    val actionApp = GigLeaseApplication(applicationId = "a2", vehicleTitle = "2023 Prius", status = GigLeaseApplicationStatus.ACTION_NEEDED.key)
+    val withdrawnApp = subApp.copy(status = GigLeaseApplicationStatus.WITHDRAWN.key)
+
+    // Initial snapshot load (previousStatuses == null) -> never emits stale alerts
+    assertTrue(GigLeasePickupPaymentEngine.detectStatusTransitions(null, listOf(approvedApp, actionApp)).isEmpty())
+
+    // Transition from SUBMITTED -> APPROVED fires exactly one alert
+    val prev = mapOf("a1" to GigLeaseApplicationStatus.SUBMITTED, "a2" to GigLeaseApplicationStatus.ACTION_NEEDED)
+    val alerts = GigLeasePickupPaymentEngine.detectStatusTransitions(prev, listOf(approvedApp, actionApp))
+    assertEquals(1, alerts.size)
+    assertEquals("a1", alerts.first().applicationId)
+    assertEquals(GigLeaseApplicationStatus.APPROVED, alerts.first().newStatus)
+    assertTrue(alerts.first().title.contains("Approved"))
+
+    // Unchanged snapshot emits zero duplicate alerts
+    val prevAfter = mapOf("a1" to GigLeaseApplicationStatus.APPROVED, "a2" to GigLeaseApplicationStatus.ACTION_NEEDED)
+    assertTrue(GigLeasePickupPaymentEngine.detectStatusTransitions(prevAfter, listOf(approvedApp, actionApp)).isEmpty())
+
+    // Transition to WITHDRAWN does not trigger an action/approved alert
+    assertTrue(GigLeasePickupPaymentEngine.detectStatusTransitions(prev, listOf(withdrawnApp)).isEmpty())
+  }
+
+  @Test
+  fun gigLeasePickupPaymentEngine_computesPickupChecklistProgress() {
+    val empty = GigLeasePickupPaymentEngine.checklistProgress(emptyList())
+    assertEquals(0, empty.completedCount)
+    assertEquals(5, empty.totalCount)
+    assertFalse(empty.readyForPickup)
+
+    val partial = GigLeasePickupPaymentEngine.checklistProgress(listOf("pk_dl", "pk_ins", "unknown_id"))
+    assertEquals(2, partial.completedCount)
+    assertEquals(0.4f, partial.progressFraction, 0.001f)
+    assertFalse(partial.readyForPickup)
+
+    val complete = GigLeasePickupPaymentEngine.checklistProgress(GigLeasePickupPaymentEngine.validPickupItemIds)
+    assertEquals(5, complete.completedCount)
+    assertEquals(1.0f, complete.progressFraction, 0.001f)
+    assertTrue(complete.readyForPickup)
+  }
+
+  @Test
+  fun gigLeasePickupPaymentEngine_calculatesWeeklyPayeAndSixMonthSchedules() {
+    // Weekly Ownership: 2 weeks logged -> 76 remaining out of 78
+    val weeklyApp = GigLeaseApplication(
+      planType = GigLeasePlanType.OWNERSHIP_WEEKLY.key,
+      pickupSettlementConfirmed = true,
+      leasePaymentLogs = listOf(
+        GigLeasePaymentLog(paymentId = "p1", amountUsd = 395L, daysCovered = 7),
+        GigLeasePaymentLog(paymentId = "p2", amountUsd = 395L, daysCovered = 7)
+      )
+    )
+    val weekly = GigLeasePickupPaymentEngine.calculateScheduleProgress(weeklyApp)
+    assertEquals(790L, weekly.totalLoggedPaymentsUsd)
+    assertEquals(2, weekly.completedFullWeeks)
+    assertEquals(78, weekly.targetWeeks)
+    assertEquals(76, weekly.remainingWeeks)
+    assertTrue(weekly.milestoneLabel.contains("\$0 buyout"))
+
+    // Pay As You Earn: 10 days logged -> 1 full week + 3/7 toward next week
+    val payeApp = GigLeaseApplication(
+      planType = GigLeasePlanType.OWNERSHIP_PAY_AS_YOU_EARN.key,
+      pickupSettlementConfirmed = true,
+      leasePaymentLogs = listOf(
+        GigLeasePaymentLog(paymentId = "p1", amountUsd = 420L, daysCovered = 7),
+        GigLeasePaymentLog(paymentId = "p2", amountUsd = 180L, daysCovered = 3)
+      )
+    )
+    val paye = GigLeasePickupPaymentEngine.calculateScheduleProgress(payeApp)
+    assertEquals(600L, paye.totalLoggedPaymentsUsd)
+    assertEquals(10, paye.totalDaysCovered)
+    assertEquals(1, paye.completedFullWeeks)
+    assertEquals(77, paye.remainingWeeks)
+    assertTrue(paye.nextDueLabel.contains("3/7 days"))
+
+    // 6-Month Lease: 26-week minimum, no ownership transfer
+    val leaseApp = GigLeaseApplication(
+      planType = GigLeasePlanType.LEASE_SIX_MONTH.key,
+      pickupSettlementConfirmed = true,
+      leasePaymentLogs = List(26) { idx ->
+        GigLeasePaymentLog(paymentId = "l$idx", amountUsd = 415L, daysCovered = 7)
+      }
+    )
+    val lease = GigLeasePickupPaymentEngine.calculateScheduleProgress(leaseApp)
+    assertEquals(26, lease.targetWeeks)
+    assertEquals(0, lease.remainingWeeks)
+    assertEquals(1.0f, lease.progressFraction, 0.001f)
+    assertTrue(lease.milestoneLabel.contains("lease return"))
+  }
+
+  @Test
+  fun gigLeasePickupPaymentEngine_sanitizesPaymentLogsWithinBounds() {
+    val sanitized = GigLeasePickupPaymentEngine.sanitizePaymentLog(
+      GigLeasePaymentLog(
+        paymentId = "  ",
+        amountUsd = -50L,
+        daysCovered = 0,
+        paidDateIso = "",
+        referenceNote = "n".repeat(200),
+        createdAtMillis = 0L
+      ),
+      fallbackDateIso = "2026-12-21"
+    )
+    assertTrue(sanitized.paymentId.startsWith("pmt_"))
+    assertEquals(1L, sanitized.amountUsd)
+    assertEquals(1, sanitized.daysCovered)
+    assertEquals("2026-12-21", sanitized.paidDateIso)
+    assertEquals(GigLeasePickupPaymentEngine.MAX_PAYMENT_NOTE_CHARS, sanitized.referenceNote.length)
   }
 }

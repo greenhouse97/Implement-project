@@ -52,12 +52,23 @@ import com.example.data.model.AuctionType
 import com.example.data.model.ClosingRoomStatus
 import com.example.data.model.VehicleAuction
 import com.example.data.model.VehicleBid
+import com.example.data.model.AchExceptionItem
 import com.example.data.model.FirstTimeTitleComplianceEngine
+import com.example.data.model.FlexiblePaymentSubmission
+import com.example.data.model.GigLeaseApplication
+import com.example.data.model.GigLeaseApplicationStatus
+import com.example.data.model.GigLeaseBillingEngine
+import com.example.data.model.GigLeaseEngine
+import com.example.data.model.GigLeasePaymentLog
+import com.example.data.model.GigLeasePickupPaymentEngine
+import com.example.data.model.GigLeaseStatusAlert
 import com.example.data.model.InstallmentPromissoryNoteEngine
 import com.example.data.model.OutStateImportPrep
+import com.example.data.model.PaperMailPreferences
 import com.example.data.model.SellerTitlePrep
 import com.example.data.repository.AuctionRepository
 import com.example.data.repository.ClosingRoomRepository
+import com.example.data.repository.GigLeaseApplicationRepository
 import com.example.data.repository.ListingRepository
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
@@ -213,7 +224,8 @@ class MainViewModel(
     private val auctionRepository: AuctionRepository = AuctionRepository(),
     private val sellerTitlePrepRepository: SellerTitlePrepRepository? = null,
     private val outStateImportPrepRepository: OutStateImportPrepRepository? = null,
-    private val closingRoomRepository: ClosingRoomRepository? = null
+    private val closingRoomRepository: ClosingRoomRepository? = null,
+    private val gigLeaseApplicationRepository: GigLeaseApplicationRepository? = null
 ) : ViewModel() {
 
     private val _locationFilter = MutableStateFlow(LocationFilterState())
@@ -554,6 +566,352 @@ class MainViewModel(
     val closingRooms: StateFlow<List<ClosingRoom>> = closingRoomsState
         .map { (it as? UiState.Success)?.data.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _gigLeaseRefreshTick = MutableStateFlow(0)
+    private var lastObservedGigLeaseStatuses: Map<String, GigLeaseApplicationStatus>? = null
+
+    private val _activeGigLeaseAlert = MutableStateFlow<GigLeaseStatusAlert?>(null)
+    val activeGigLeaseAlert: StateFlow<GigLeaseStatusAlert?> = _activeGigLeaseAlert.asStateFlow()
+
+    fun dismissGigLeaseAlert() {
+        _activeGigLeaseAlert.value = null
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val gigLeaseApplicationsState: StateFlow<UiState<List<GigLeaseApplication>>> =
+        _gigLeaseRefreshTick
+            .flatMapLatest {
+                (gigLeaseApplicationRepository?.observeMyApplications(currentUserId) ?: flowOf(emptyList()))
+                    .map { apps ->
+                        val transitions = GigLeasePickupPaymentEngine.detectStatusTransitions(
+                            previousStatuses = lastObservedGigLeaseStatuses,
+                            currentApplications = apps
+                        )
+                        lastObservedGigLeaseStatuses = apps
+                            .filter { it.effectiveId().isNotBlank() }
+                            .associate { it.effectiveId() to it.effectiveStatus() }
+                        val latestAlert = transitions.firstOrNull()
+                        if (latestAlert != null) {
+                            _activeGigLeaseAlert.value = latestAlert
+                            notificationHelper.notifyGigLeaseStatusChange(
+                                applicationId = latestAlert.applicationId,
+                                title = latestAlert.title,
+                                body = latestAlert.body
+                            )
+                        }
+                        apps
+                    }
+                    .toUiState("Failed to load Rent-to-Own applications")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    fun retryGigLeaseApplications() {
+        _gigLeaseRefreshTick.update { it + 1 }
+    }
+
+    val gigLeaseApplications: StateFlow<List<GigLeaseApplication>> = gigLeaseApplicationsState
+        .map { (it as? UiState.Success)?.data.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _gigLeaseSaveState = MutableStateFlow<UiState<GigLeaseApplication>>(UiState.Loading)
+    val gigLeaseSaveState: StateFlow<UiState<GigLeaseApplication>> = _gigLeaseSaveState.asStateFlow()
+
+    fun resetGigLeaseSaveState() {
+        _gigLeaseSaveState.value = UiState.Loading
+    }
+
+    fun duplicateGigLeaseAsDraft(source: GigLeaseApplication): GigLeaseApplication {
+        return source.copy(
+            id = "",
+            applicationId = GigLeaseEngine.newApplicationId(),
+            userId = currentUserId,
+            status = GigLeaseApplicationStatus.DRAFT.key,
+            reviewStage = "DRAFT",
+            reviewerNote = null,
+            mvrVerificationStatus = null,
+            withdrawnAt = null,
+            pickupChecklistIds = emptyList(),
+            pickupScheduleNote = "",
+            pickupSettlementConfirmed = false,
+            leasePaymentLogs = emptyList(),
+            carriedForwardShortfallUsd = 0L,
+            lastShortfallNote = "",
+            insufficientFundsDeclaredAtIso = "",
+            achExceptionItems = emptyList(),
+            bankInstitutionLabel = "",
+            bankAccountLast4 = "",
+            paperMailEnabled = false,
+            paperMailTrackingRef = "",
+            paperMailUpdatedIso = "",
+            firstDueDateIso = "",
+            createdAt = null,
+            updatedAt = null
+        )
+    }
+
+    fun createDraftGigLeaseApplication(
+        listingId: String? = null,
+        vehicleTitle: String = "",
+        city: String = "",
+        stateCode: String = ""
+    ): GigLeaseApplication {
+        val existing = if (!listingId.isNullOrBlank()) {
+            gigLeaseApplications.value.firstOrNull {
+                it.listingId == listingId && it.draftEditable()
+            }
+        } else {
+            null
+        }
+        if (existing != null) return existing
+        val normalizedState = GigLeaseEngine.normalizeStateCode(
+            stateCode.ifBlank {
+                JurisdictionRegistrationEngine.defaultDraftForListing(CarListing(city = city)).stateCode
+            }
+        )
+        return GigLeaseApplication(
+            id = "",
+            applicationId = GigLeaseEngine.newApplicationId(),
+            userId = currentUserId,
+            listingId = listingId?.takeIf { it.isNotBlank() },
+            vehicleTitle = vehicleTitle.trim().take(120),
+            status = GigLeaseApplicationStatus.DRAFT.key,
+            reviewStage = "DRAFT",
+            city = city.trim().take(80),
+            stateCode = normalizedState
+        )
+    }
+
+    fun saveGigLeaseApplication(
+        application: GigLeaseApplication,
+        submitForReview: Boolean,
+        onResult: (Result<GigLeaseApplication>) -> Unit = {}
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            val err = IllegalStateException("Rent-to-Own application storage is unavailable right now.")
+            _gigLeaseSaveState.value = UiState.Error(err.message ?: "Storage unavailable")
+            _actionMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val targetStatus = if (submitForReview) {
+            GigLeaseApplicationStatus.SUBMITTED.key
+        } else {
+            GigLeaseApplicationStatus.DRAFT.key
+        }
+        val staged = application.copy(
+            userId = currentUserId,
+            status = targetStatus,
+            reviewStage = if (submitForReview) "SUBMITTED" else "DRAFT"
+        )
+        viewModelScope.launch {
+            _gigLeaseSaveState.value = UiState.Loading
+            val result = repo.saveApplication(staged)
+            result.onSuccess { saved ->
+                _gigLeaseSaveState.value = UiState.Success(saved)
+                _actionMessage.value = if (submitForReview) {
+                    "Rent-to-Own application submitted for MVR & fleet review."
+                } else {
+                    "Rent-to-Own draft saved."
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Failed to save Rent-to-Own application."
+                _gigLeaseSaveState.value = UiState.Error(msg)
+                _actionMessage.value = msg
+            }
+            onResult(result)
+        }
+    }
+
+    fun withdrawGigLeaseApplication(
+        applicationId: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            val err = IllegalStateException("Rent-to-Own application storage is unavailable right now.")
+            _actionMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (applicationId.isBlank()) return
+        viewModelScope.launch {
+            val result = repo.withdrawApplication(applicationId)
+            _actionMessage.value = if (result.isSuccess) {
+                "Application withdrawn from active review."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Failed to withdraw application."
+            }
+            onResult(result)
+        }
+    }
+
+    fun saveGigLeasePickupProgress(
+        applicationId: String,
+        completedChecklistIds: List<String>,
+        pickupScheduleNote: String,
+        pickupSettlementConfirmed: Boolean,
+        silent: Boolean = false
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            _actionMessage.value = "Pickup checklist storage is unavailable right now."
+            return
+        }
+        if (applicationId.isBlank()) return
+        viewModelScope.launch {
+            val result = repo.savePickupProgress(
+                applicationId = applicationId,
+                completedChecklistIds = completedChecklistIds,
+                pickupScheduleNote = pickupScheduleNote,
+                pickupSettlementConfirmed = pickupSettlementConfirmed
+            )
+            result.onSuccess {
+                if (!silent) {
+                    _actionMessage.value = "Pickup checklist saved."
+                }
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Failed to save pickup checklist."
+            }
+        }
+    }
+
+    fun logGigLeasePayment(
+        application: GigLeaseApplication,
+        amountUsd: Long,
+        daysCovered: Int,
+        referenceNote: String,
+        onResult: (Result<List<GigLeasePaymentLog>>) -> Unit = {}
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            val err = IllegalStateException("Payment tracking storage is unavailable right now.")
+            _actionMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val appId = application.effectiveId()
+        if (appId.isBlank()) return
+        val newEntry = GigLeasePickupPaymentEngine.sanitizePaymentLog(
+            GigLeasePaymentLog(
+                paymentId = GigLeasePickupPaymentEngine.newPaymentId(),
+                amountUsd = amountUsd,
+                daysCovered = daysCovered,
+                paidDateIso = GigLeasePickupPaymentEngine.todayIsoDate(),
+                referenceNote = referenceNote,
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+        val updatedLogs = listOf(newEntry) + application.leasePaymentLogs
+        viewModelScope.launch {
+            val result = repo.savePaymentLogs(appId, updatedLogs)
+            result.onSuccess {
+                _actionMessage.value = "Payment logged to your tracker."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Failed to log payment."
+            }
+            onResult(result)
+        }
+    }
+
+    fun removeGigLeasePayment(
+        application: GigLeaseApplication,
+        paymentId: String
+    ) {
+        val repo = gigLeaseApplicationRepository ?: return
+        val appId = application.effectiveId()
+        if (appId.isBlank() || paymentId.isBlank()) return
+        val updatedLogs = application.leasePaymentLogs.filterNot { it.paymentId == paymentId }
+        viewModelScope.launch {
+            val result = repo.savePaymentLogs(appId, updatedLogs)
+            _actionMessage.value = if (result.isSuccess) {
+                "Payment entry removed."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Failed to remove payment entry."
+            }
+        }
+    }
+
+    fun logFlexibleGigLeasePayment(
+        application: GigLeaseApplication,
+        submission: FlexiblePaymentSubmission
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            _actionMessage.value = "Payment tracking storage is unavailable right now."
+            return
+        }
+        val appId = application.effectiveId()
+        if (appId.isBlank()) return
+        val outcomeResult = GigLeaseBillingEngine.applyFlexiblePayment(application, submission)
+        outcomeResult.onFailure { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not log payment."
+            return
+        }
+        val outcome = outcomeResult.getOrThrow()
+        viewModelScope.launch {
+            repo.saveFlexibleBillingPayment(appId, outcome)
+                .onSuccess { saved ->
+                    _actionMessage.value = if (saved.shortfallAddedUsd > 0L) {
+                        "Shortfall \$${saved.shortfallAddedUsd} rolled to next due bill."
+                    } else {
+                        "Payment logged to your flexible billing ledger."
+                    }
+                }
+                .onFailure { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Failed to save payment."
+                }
+        }
+    }
+
+    fun saveAchExceptionDecisions(
+        application: GigLeaseApplication,
+        items: List<AchExceptionItem>,
+        carriedForwardShortfallUsd: Long,
+        successMessage: String = "ACH cutoff decision saved."
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            _actionMessage.value = "ACH exception storage is unavailable right now."
+            return
+        }
+        val appId = application.effectiveId()
+        if (appId.isBlank()) return
+        viewModelScope.launch {
+            repo.saveAchExceptionDecisions(appId, items, carriedForwardShortfallUsd)
+                .onSuccess { _actionMessage.value = successMessage }
+                .onFailure { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Failed to save ACH decision."
+                }
+        }
+    }
+
+    fun saveGigLeasePaperMail(
+        application: GigLeaseApplication,
+        preferences: PaperMailPreferences,
+        successMessage: String = "Paper billing & legal mail preferences saved."
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            _actionMessage.value = "Paper mail preferences storage is unavailable right now."
+            return
+        }
+        val appId = application.effectiveId()
+        if (appId.isBlank()) return
+        viewModelScope.launch {
+            repo.savePaperMailPreferences(appId, preferences)
+                .onSuccess { _actionMessage.value = successMessage }
+                .onFailure { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Failed to save mailing preferences."
+                }
+        }
+    }
+
+    fun deleteGigLeaseApplication(applicationId: String) {
+        val repo = gigLeaseApplicationRepository ?: return
+        if (applicationId.isBlank()) return
+        viewModelScope.launch {
+            val result = repo.deleteApplication(applicationId)
+            _actionMessage.value = if (result.isSuccess) {
+                "Draft application deleted."
+            } else {
+                result.exceptionOrNull()?.localizedMessage ?: "Failed to delete draft application."
+            }
+        }
+    }
 
     fun saveClosingRoom(
         room: ClosingRoom,

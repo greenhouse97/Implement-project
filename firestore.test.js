@@ -2560,17 +2560,44 @@ test("Closing rooms support Get Now Pay Later promissory note schedule, down pay
   // Valid GNPL room creation succeeds
   await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).set(validGnplPayload));
 
-  // Buyer Bob updates completed milestones and attaches agreement code
+  // Buyer Bob updates completed milestones, marks sent, and signs Promissory Note
   await assertSucceeds(
     bobDb.collection("closingRooms").doc(roomId).update({
       completedPaymentIds: ["pm_down_payment", "pm_inst_1"],
+      buyerSentPaymentIds: ["pm_down_payment", "pm_inst_1"],
+      paymentReferenceNotes: {
+        pm_down_payment: "Cashier check #4021",
+        pm_inst_1: "Zelle ref 9912",
+      },
       paymentTimestamps: {
         pm_down_payment: "Dec 20, 2026 · 3:00 PM",
         pm_inst_1: "Dec 20, 2026 · 3:30 PM",
       },
+      buyerNoteTypedSig: "/s/ Bob Buyer",
+      buyerNoteSignedAt: "Dec 20, 2026 · 3:32 PM",
+      buyerNoteIntentAttested: true,
       payLaterNoteAgreementCode: "PN-CAKY-7701",
       completionPercent: 65,
       updatedAt: pastDate(500),
+    })
+  );
+
+  // Seller Alice confirms receipt and countersigns Promissory Note
+  await assertSucceeds(
+    aliceDb.collection("closingRooms").doc(roomId).update({
+      sellerConfirmedPaymentIds: ["pm_down_payment"],
+      sellerNoteTypedSig: "/s/ Alice Seller",
+      sellerNoteSignedAt: "Dec 20, 2026 · 3:40 PM",
+      sellerNoteIntentAttested: true,
+      updatedAt: pastDate(250),
+    })
+  );
+
+  // Reject oversized buyer note signature (> 80 chars)
+  await assertFails(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      buyerNoteTypedSig: "x".repeat(81),
+      updatedAt: pastDate(100),
     })
   );
 
@@ -2579,6 +2606,243 @@ test("Closing rooms support Get Now Pay Later promissory note schedule, down pay
 
   // Cleanup
   await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).delete());
+});
+
+test("Gig lease applications enforce owner-only access, valid plan/status enums, and consents on submit", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const appId = "gig_app_test_1";
+  const ts = pastDate(3000);
+
+  const validDraft = {
+    applicationId: appId,
+    userId: ALICE_UID,
+    listingId: "car_opt_1",
+    vehicleTitle: "2021 Toyota Camry Hybrid",
+    status: "DRAFT",
+    planType: "OWNERSHIP_WEEKLY",
+    dateOfBirth: "05/12/1995",
+    streetAddress: "123 Civic Way",
+    city: "Louisville",
+    stateCode: "KY",
+    zipCode: "40202",
+    driverLicenseNumber: "DL-99887766",
+    licenseExpiration: "05/2029",
+    licensePhotoBase64: "dGVzdF90aHVtYg==",
+    licenseValidNonSuspended: true,
+    noDuiPast5Years: true,
+    noMajorAccidentsPast3Years: true,
+    mvrConsentAccepted: true,
+    movedRecentlyNote: "",
+    intendedUses: ["RIDESHARE", "DELIVERY"],
+    activeGigPlatforms: ["UBER", "DOORDASH"],
+    gigApprovalScreenshotBase64: null,
+    backgroundCheckFeeWaived: false,
+    firstPeriodUsd: 395,
+    refundableDepositUsd: 250,
+    backgroundCheckFeeUsd: 40,
+    totalDueAtPickupUsd: 685,
+    rideshareEndorsementAcknowledged: false,
+    sixMonthMinimumAcknowledged: false,
+    conditionalBgCheckAuthorized: false,
+    termsPrivacyCertified: false,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated and cross-user writes blocked
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).set(validDraft));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).set(validDraft));
+
+  // Invalid planType rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc("gig_bad_plan").set({
+      ...validDraft,
+      applicationId: "gig_bad_plan",
+      planType: "UNKNOWN_PLAN",
+    })
+  );
+
+  // SUBMITTED rejected when required consents are false
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc("gig_missing_consent").set({
+      ...validDraft,
+      applicationId: "gig_missing_consent",
+      status: "SUBMITTED",
+    })
+  );
+
+  // Valid draft create succeeds for owner
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).set(validDraft)
+  );
+
+  // Cross-user read denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).get()
+  );
+
+  // Submitting succeeds once all required consents are true
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      status: "SUBMITTED",
+      rideshareEndorsementAcknowledged: true,
+      sixMonthMinimumAcknowledged: true,
+      conditionalBgCheckAuthorized: true,
+      termsPrivacyCertified: true,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Oversized reviewerNote rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      reviewerNote: "x".repeat(301),
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Cross-user withdraw denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      status: "WITHDRAWN",
+      reviewStage: "WITHDRAWN",
+      withdrawnAt: pastDate(300),
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Owner updates pickup checklist and self-logged payment entry
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      pickupChecklistIds: ["pk_dl", "pk_ins"],
+      pickupScheduleNote: "Sat 10 AM at Civic Fleet Hub",
+      pickupSettlementConfirmed: true,
+      leasePaymentLogs: [
+        {
+          paymentId: "pmt_1",
+          amountUsd: 395,
+          daysCovered: 7,
+          paidDateIso: "2026-12-21",
+          referenceNote: "Week 1 pickup payment",
+          createdAtMillis: 1700000000000,
+        },
+      ],
+      updatedAt: pastDate(250),
+    })
+  );
+
+  // Oversized pickupScheduleNote rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      pickupScheduleNote: "n".repeat(161),
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Cross-user pickup/payment mutation denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      pickupSettlementConfirmed: false,
+      updatedAt: pastDate(150),
+    })
+  );
+
+  // Responsible first-payment timing fields within bounds succeed, out-of-range offset (> 14 days) rejected
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      firstDueDateOffsetDays: 14,
+      firstDueDateIso: "2027-01-04",
+      incomeCadence: "BIWEEKLY",
+      updatedAt: pastDate(120),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      firstDueDateOffsetDays: 21,
+      updatedAt: pastDate(110),
+    })
+  );
+
+  // Flexible billing shortfall rollover, masked ACH Return-vs-Pay item, and paper/legal mail preferences
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      carriedForwardShortfallUsd: 245,
+      lastShortfallNote: "Paid $150; $245 added to next due bill.",
+      insufficientFundsDeclaredAtIso: "2026-12-21",
+      bankInstitutionLabel: "Chase Checking",
+      bankAccountLast4: "4821",
+      achExceptionItems: [
+        {
+          itemId: "ach_test_1",
+          institutionLabel: "Chase Checking",
+          accountLast4: "4821",
+          amountUsd: 245,
+          cutoffWindowLabel: "Today 2:00 PM local bank cutoff",
+          decision: "PAY",
+          overdraftFeeAccepted: true,
+          rolledToNextBillUsd: 0,
+          status: "DECISION_SAVED",
+          reasonLabel: "Approved before cutoff",
+          updatedAtMillis: 1700000001000,
+        },
+      ],
+      paperMailEnabled: true,
+      paperMailScope: "BOTH",
+      paperMailRecipient: "Alice Mercer",
+      paperMailStreet: "123 Civic Way",
+      paperMailUnit: "Apt 4B",
+      paperMailCity: "Louisville",
+      paperMailState: "KY",
+      paperMailZip: "40202",
+      paperMailStatus: "QUEUED",
+      paperMailTrackingRef: "USPS-AB12CD34",
+      paperMailUpdatedIso: "2026-12-21",
+      updatedAt: pastDate(105),
+    })
+  );
+
+  // Reject bankAccountLast4 longer than 4 chars or invalid paperMailScope/Status enums
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      bankAccountLast4: "123456789",
+      updatedAt: pastDate(102),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      paperMailScope: "FLYERS",
+      updatedAt: pastDate(101),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      paperMailStatus: "DISPATCHED_UNKNOWN",
+      updatedAt: pastDate(100),
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      carriedForwardShortfallUsd: 0,
+      updatedAt: pastDate(99),
+    })
+  );
+
+  // Owner withdraw transition succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).update({
+      status: "WITHDRAWN",
+      reviewStage: "WITHDRAWN",
+      withdrawnAt: pastDate(300),
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Owner cleanup
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("gigLeaseApplications").doc(appId).delete()
+  );
 });
 
 

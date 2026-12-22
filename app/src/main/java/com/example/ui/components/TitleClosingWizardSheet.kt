@@ -57,19 +57,21 @@ import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Badge
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SupervisedUserCircle
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WarningAmber
 import com.example.data.model.InstallmentPromissoryNoteEngine
 import com.example.data.model.PromissoryMilestone
 import com.example.data.model.PromissoryNoteDocument
+import com.example.data.model.PromissoryPartySignature
 import com.example.data.model.PromissorySchedule
-import com.example.ui.components.PromissoryNotePdfExporter
-import com.example.ui.components.PromissoryNotePdfDialog
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,15 +107,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.model.ClosingConfirmationEngine
 import com.example.data.model.ClosingDocumentVault
 import com.example.data.model.ClosingKnowledgeQuizEngine
+import com.example.data.model.ClosingPacketTab
+import com.example.data.model.ClosingPartyRole
 import com.example.data.model.ClosingPaymentMethod
 import com.example.data.model.ClosingRoom
+import com.example.data.model.ClosingStage
 import com.example.data.model.ClosingWizardProgressCalculator
 import com.example.data.model.CoSignerApprovalRecord
 import com.example.data.model.CoSignerRole
 import com.example.data.model.Conversation
 import com.example.data.model.ElectronicApprovalStatus
+import com.example.data.model.NoteSignatureSnapshot
 import com.example.data.model.NotaryExecutionMode
 import com.example.data.model.NotaryWitnessRecord
 import com.example.data.model.OdometerBrandStatus
@@ -128,17 +135,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val WizardStepLabels = listOf(
-    "Vehicle",
-    "Rules",
-    "Payments",
-    "Signatures",
-    "Co-Signer",
-    "ID & Docs",
-    "Notary",
-    "Quiz",
-    "Binder PDF"
-)
+private val WizardStepLabels = ClosingStage.all.map { it.label }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -155,6 +152,7 @@ fun TitleClosingWizardSheet(
     currentUserId: String = "",
     initialStep: Int = 0,
     onSaveClosingRoom: ((ClosingRoom, Boolean) -> Unit)? = null,
+    onSendSummaryToChat: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -193,7 +191,9 @@ fun TitleClosingWizardSheet(
         mutableStateOf(existingRoom != null)
     }
 
-    var currentStep by rememberSaveable { mutableIntStateOf(initialStep.coerceIn(0, WizardStepLabels.lastIndex)) }
+    var currentStep by rememberSaveable {
+        mutableIntStateOf(ClosingStage.fromLegacyStep(initialStep).index)
+    }
     var originState by rememberSaveable {
         mutableStateOf((existingRoom?.originStateCode ?: initialOriginState).uppercase(Locale.US))
     }
@@ -228,6 +228,15 @@ fun TitleClosingWizardSheet(
     }
     var paymentTimestamps by remember {
         mutableStateOf(existingRoom?.paymentTimestamps ?: emptyMap())
+    }
+    var buyerSentPaymentIds by remember {
+        mutableStateOf(existingRoom?.buyerSentPaymentIds?.toSet() ?: emptySet())
+    }
+    var sellerConfirmedPaymentIds by remember {
+        mutableStateOf(existingRoom?.sellerConfirmedPaymentIds?.toSet() ?: emptySet())
+    }
+    var paymentReferenceNotes by remember {
+        mutableStateOf(existingRoom?.paymentReferenceNotes ?: emptyMap())
     }
 
     // Required Signatures State
@@ -294,7 +303,51 @@ fun TitleClosingWizardSheet(
     var payLaterTermMonths by rememberSaveable { mutableStateOf(existingRoom?.payLaterTermMonths ?: 36) }
     var payLaterCadence by rememberSaveable { mutableStateOf(existingRoom?.payLaterCadence ?: "Monthly") }
     var payLaterCureGraceDays by rememberSaveable { mutableStateOf(existingRoom?.payLaterCureGraceDays ?: 7) }
-    var showPromissoryNotePreview by rememberSaveable { mutableStateOf(false) }
+    var showUnifiedPacket by rememberSaveable { mutableStateOf(false) }
+    var unifiedPacketInitialTab by rememberSaveable { mutableStateOf(ClosingPacketTab.BILL_OF_SALE) }
+
+    // Dual-party Promissory Note typed e-signatures & ESIGN intent attestation
+    var buyerNoteTypedSig by rememberSaveable {
+        mutableStateOf(
+            existingRoom?.buyerNoteTypedSig?.ifBlank {
+                existingRoom.signatureTimestamps[PromissoryNotePdfExporter.KEY_BUYER_NOTE_SIG].orEmpty()
+            }.orEmpty()
+        )
+    }
+    var buyerNoteSignedAt by rememberSaveable { mutableStateOf(existingRoom?.buyerNoteSignedAt) }
+    var buyerNoteIntentAttested by rememberSaveable { mutableStateOf(existingRoom?.buyerNoteIntentAttested ?: false) }
+    var sellerNoteTypedSig by rememberSaveable {
+        mutableStateOf(
+            existingRoom?.sellerNoteTypedSig?.ifBlank {
+                existingRoom.signatureTimestamps[PromissoryNotePdfExporter.KEY_SELLER_NOTE_SIG].orEmpty()
+            }.orEmpty()
+        )
+    }
+    var sellerNoteSignedAt by rememberSaveable { mutableStateOf(existingRoom?.sellerNoteSignedAt) }
+    var sellerNoteIntentAttested by rememberSaveable { mutableStateOf(existingRoom?.sellerNoteIntentAttested ?: false) }
+
+    val noteSignatures = remember(
+        buyerNoteTypedSig, buyerNoteSignedAt, buyerNoteIntentAttested,
+        sellerNoteTypedSig, sellerNoteSignedAt, sellerNoteIntentAttested
+    ) {
+        NoteSignatureSnapshot(
+            buyerTypedSig = buyerNoteTypedSig,
+            buyerSignedAt = buyerNoteSignedAt,
+            buyerIntentAttested = buyerNoteIntentAttested,
+            sellerTypedSig = sellerNoteTypedSig,
+            sellerSignedAt = sellerNoteSignedAt,
+            sellerIntentAttested = sellerNoteIntentAttested
+        )
+    }
+
+    val partyRole = remember(activeCreatorId, linkedBuyerId, linkedSellerId, currentUserId) {
+        ClosingConfirmationEngine.resolvePartyRole(
+            creatorId = activeCreatorId,
+            buyerId = linkedBuyerId,
+            sellerId = linkedSellerId,
+            currentUserId = currentUserId
+        )
+    }
 
     // Pull incoming live Firestore updates from the other party if updated remotely
     LaunchedEffect(existingRoom?.updatedAt) {
@@ -302,6 +355,9 @@ fun TitleClosingWizardSheet(
         if (remote.effectiveRoomId() != activeRoomId) return@LaunchedEffect
         completedPaymentIds = remote.completedPaymentIds.toSet()
         paymentTimestamps = remote.paymentTimestamps
+        buyerSentPaymentIds = remote.buyerSentPaymentIds.toSet()
+        sellerConfirmedPaymentIds = remote.sellerConfirmedPaymentIds.toSet()
+        paymentReferenceNotes = remote.paymentReferenceNotes
         completedSignatureIds = remote.completedSignatureIds.toSet()
         signatureTimestamps = remote.signatureTimestamps
         completedChecklistIds = remote.completedChecklistIds.toSet()
@@ -316,6 +372,16 @@ fun TitleClosingWizardSheet(
         payLaterTermMonths = remote.payLaterTermMonths
         payLaterCadence = remote.payLaterCadence
         payLaterCureGraceDays = remote.payLaterCureGraceDays
+        if (remote.buyerNoteTypedSig.isNotBlank() || remote.buyerNoteSignedAt != null) {
+            buyerNoteTypedSig = remote.buyerNoteTypedSig
+            buyerNoteSignedAt = remote.buyerNoteSignedAt
+            buyerNoteIntentAttested = remote.buyerNoteIntentAttested
+        }
+        if (remote.sellerNoteTypedSig.isNotBlank() || remote.sellerNoteSignedAt != null) {
+            sellerNoteTypedSig = remote.sellerNoteTypedSig
+            sellerNoteSignedAt = remote.sellerNoteSignedAt
+            sellerNoteIntentAttested = remote.sellerNoteIntentAttested
+        }
         if (remote.coSignerRequired || remote.coSignerStatusName != ElectronicApprovalStatus.NOT_REQUIRED.name) {
             coSignerApproval = CoSignerApprovalRecord(
                 required = remote.coSignerRequired,
@@ -357,22 +423,22 @@ fun TitleClosingWizardSheet(
     val promissoryDocument = remember(
         activeRoomCode, vehicleTitle, vin, buyerName, sellerName,
         salePrice, comparison.originRule.stateCode, comparison.destinationRule.stateCode,
-        promissorySchedule, signatureTimestamps
+        promissorySchedule, noteSignatures
     ) {
-        val buyerSig = signatureTimestamps[PromissoryNotePdfExporter.KEY_BUYER_NOTE_SIG]?.let {
-            com.example.data.model.PromissoryPartySignature(
+        val buyerSig = noteSignatures.takeIf { it.buyerSigned }?.let {
+            PromissoryPartySignature(
                 name = buyerName.ifBlank { "Buyer" },
                 role = "Buyer / Debtor",
-                typedSignature = it,
-                signedAtFormatted = signatureTimestamps["${PromissoryNotePdfExporter.KEY_BUYER_NOTE_SIG}_date"].orEmpty()
+                typedSignature = it.buyerTypedSig,
+                signedAtFormatted = it.buyerSignedAt.orEmpty()
             )
         }
-        val sellerSig = signatureTimestamps[PromissoryNotePdfExporter.KEY_SELLER_NOTE_SIG]?.let {
-            com.example.data.model.PromissoryPartySignature(
+        val sellerSig = noteSignatures.takeIf { it.sellerSigned }?.let {
+            PromissoryPartySignature(
                 name = sellerName.ifBlank { "Seller" },
                 role = "Seller / Secured Party",
-                typedSignature = it,
-                signedAtFormatted = signatureTimestamps["${PromissoryNotePdfExporter.KEY_SELLER_NOTE_SIG}_date"].orEmpty()
+                typedSignature = it.sellerTypedSig,
+                signedAtFormatted = it.sellerSignedAt.orEmpty()
             )
         }
         InstallmentPromissoryNoteEngine.buildDocument(
@@ -672,6 +738,9 @@ fun TitleClosingWizardSheet(
             paymentMethodName = if (payLaterEnabled) "PROMISSORY_NOTE_INSTALLMENTS" else paymentMethod.name,
             completedPaymentIds = completedPaymentIds.toList(),
             paymentTimestamps = paymentTimestamps,
+            buyerSentPaymentIds = buyerSentPaymentIds.toList(),
+            sellerConfirmedPaymentIds = sellerConfirmedPaymentIds.toList(),
+            paymentReferenceNotes = paymentReferenceNotes,
             completedSignatureIds = completedSignatureIds.toList(),
             signatureTimestamps = signatureTimestamps,
             coSignerRequired = coSignerApproval.required,
@@ -704,7 +773,13 @@ fun TitleClosingWizardSheet(
             payLaterInstallmentAmountUsd = promissorySchedule.regularInstallmentUsd,
             payLaterTotalInstallments = promissorySchedule.totalInstallments,
             payLaterCureGraceDays = promissorySchedule.cureGraceDays,
-            payLaterNoteAgreementCode = promissorySchedule.agreementCode
+            payLaterNoteAgreementCode = promissorySchedule.agreementCode,
+            buyerNoteTypedSig = buyerNoteTypedSig,
+            buyerNoteSignedAt = buyerNoteSignedAt,
+            buyerNoteIntentAttested = buyerNoteIntentAttested,
+            sellerNoteTypedSig = sellerNoteTypedSig,
+            sellerNoteSignedAt = sellerNoteSignedAt,
+            sellerNoteIntentAttested = sellerNoteIntentAttested
         )
     }
 
@@ -712,14 +787,35 @@ fun TitleClosingWizardSheet(
         activeRoomId, activeRoomCode, activeCreatorId, linkedBuyerId, linkedSellerId, linkedListingId,
         originState, destState, vehicleTitle, vin, odometerMiles, odometerBrand, salePrice,
         buyerName, sellerName, hasLienholder, lienPayoff, paymentMethod,
-        completedPaymentIds, paymentTimestamps, completedSignatureIds, signatureTimestamps,
+        completedPaymentIds, paymentTimestamps, buyerSentPaymentIds, sellerConfirmedPaymentIds, paymentReferenceNotes,
+        completedSignatureIds, signatureTimestamps,
         coSignerApproval, effectiveNotaryMode, notaryName, commissionExpiry, witness1Name,
         witness2Name, confirmedNotPreSigned, completedChecklistIds, quizAnswers,
         verificationAttachments, progressSummary, billOfSaleGeneratedAt,
         payLaterEnabled, payLaterDownPaymentUsd, payLaterTermMonths, payLaterCadence,
-        payLaterCureGraceDays, promissorySchedule
+        payLaterCureGraceDays, promissorySchedule, noteSignatures
     ) {
         buildRoomSnapshot()
+    }
+
+    val coachPrompt = remember(
+        partyRole, payLaterEnabled, paymentMilestones,
+        buyerSentPaymentIds, sellerConfirmedPaymentIds, completedPaymentIds,
+        progressSummary, noteSignatures, billOfSaleGeneratedAt
+    ) {
+        ClosingConfirmationEngine.buildCoachPrompt(
+            role = partyRole,
+            payLaterEnabled = payLaterEnabled,
+            paymentMilestones = paymentMilestones,
+            buyerSentIds = buyerSentPaymentIds,
+            sellerConfirmedIds = sellerConfirmedPaymentIds,
+            legacyCompletedIds = completedPaymentIds,
+            remainingBillSignatures = progressSummary.remainingSignatures,
+            noteSignatures = noteSignatures,
+            coSignerPending = progressSummary.coSignerPending,
+            notaryPending = progressSummary.notaryGuardrailPending,
+            billOfSaleGeneratedAt = billOfSaleGeneratedAt
+        )
     }
 
     // Auto-sync live closing room to Firestore after user interacts or advances steps
@@ -852,12 +948,19 @@ fun TitleClosingWizardSheet(
                 }
             }
 
+            ClosingCoachBanner(
+                prompt = coachPrompt,
+                onActionClick = { currentStep = coachPrompt.targetStage.index }
+            )
+
             ClosingWizardProgressTracker(
                 progressSummary = progressSummary,
                 approvalChecklist = approvalChecklist,
-                onJumpToStep = { targetStep -> currentStep = targetStep },
+                onJumpToStep = { targetStep ->
+                    currentStep = ClosingStage.fromLegacyStep(targetStep).index
+                },
                 onToggleSignature = { sigId ->
-                    val stamp = java.text.SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(java.util.Date())
+                    val stamp = ClosingConfirmationEngine.nowTimestamp()
                     if (completedSignatureIds.contains(sigId)) {
                         completedSignatureIds = completedSignatureIds - sigId
                         signatureTimestamps = signatureTimestamps - sigId
@@ -865,6 +968,7 @@ fun TitleClosingWizardSheet(
                         completedSignatureIds = completedSignatureIds + sigId
                         signatureTimestamps = signatureTimestamps + (sigId to stamp)
                     }
+                    hasDirtyOrSynced = true
                 },
                 onToggleChecklistItem = { docId ->
                     completedChecklistIds = if (completedChecklistIds.contains(docId)) {
@@ -872,6 +976,7 @@ fun TitleClosingWizardSheet(
                     } else {
                         completedChecklistIds + docId
                     }
+                    hasDirtyOrSynced = true
                 }
             )
 
@@ -1195,13 +1300,22 @@ fun TitleClosingWizardSheet(
                                     }
                                 }
                             }
+                            ExtrasProgressiveCard(
+                                title = "State Rules & Comparison",
+                                subtitle = "${comparison.originRule.stateCode} → ${comparison.destinationRule.stateCode} · ${if (comparison.requiresNotaryBlockInBinder) "Notary required" else "No notary needed"}",
+                                statusLabel = if (comparison.requiresNotaryBlockInBinder) "Important" else "Plain guide",
+                                isRequired = comparison.requiresNotaryBlockInBinder,
+                                isDone = false,
+                                icon = Icons.Rounded.Gavel,
+                                initiallyExpanded = comparison.requiresNotaryBlockInBinder,
+                                testTag = "wizard_stage0_rules_card"
+                            ) {
+                                StateComparisonMatrixContent(comparison = comparison)
+                            }
                         }
 
-                        // STEP 2: ORIGIN VS DESTINATION RULES & CONFLICTS
-                        1 -> StateComparisonMatrixContent(comparison = comparison)
-
-                        // STEP 3: PAYMENT MILESTONES & GET NOW PAY LATER (GNPL)
-                        2 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // STAGE 2: PAYMENT MILESTONES & GET NOW PAY LATER (GNPL)
+                        1 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -1493,7 +1607,10 @@ fun TitleClosingWizardSheet(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Button(
-                                                onClick = { showPromissoryNotePreview = true },
+                                                onClick = {
+                                                    unifiedPacketInitialTab = ClosingPacketTab.PROMISSORY_NOTE
+                                                    showUnifiedPacket = true
+                                                },
                                                 modifier = Modifier
                                                     .weight(1.2f)
                                                     .heightIn(min = 48.dp)
@@ -1501,7 +1618,7 @@ fun TitleClosingWizardSheet(
                                             ) {
                                                 Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(4.dp))
-                                                Text("Preview Note (PDF)", maxLines = 1)
+                                                Text("Preview & Sign", maxLines = 1)
                                             }
                                             OutlinedButton(
                                                 onClick = {
@@ -1565,9 +1682,31 @@ fun TitleClosingWizardSheet(
                                                     }
                                                     Button(
                                                         onClick = {
-                                                            val stamp = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(Date())
-                                                            completedPaymentIds = completedPaymentIds + nextUnpaidMilestone.id
-                                                            paymentTimestamps = paymentTimestamps + (nextUnpaidMilestone.id to stamp)
+                                                            val update = if (partyRole == ClosingPartyRole.SELLER) {
+                                                                ClosingConfirmationEngine.markSellerConfirmed(
+                                                                    milestoneId = nextUnpaidMilestone.id,
+                                                                    buyerSentIds = buyerSentPaymentIds,
+                                                                    sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                                                    completedIds = completedPaymentIds,
+                                                                    timestamps = paymentTimestamps,
+                                                                    referenceNotes = paymentReferenceNotes
+                                                                )
+                                                            } else {
+                                                                ClosingConfirmationEngine.markBuyerSent(
+                                                                    milestoneId = nextUnpaidMilestone.id,
+                                                                    referenceNote = "",
+                                                                    buyerSentIds = buyerSentPaymentIds,
+                                                                    sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                                                    completedIds = completedPaymentIds,
+                                                                    timestamps = paymentTimestamps,
+                                                                    referenceNotes = paymentReferenceNotes
+                                                                )
+                                                            }
+                                                            buyerSentPaymentIds = update.buyerSentIds
+                                                            sellerConfirmedPaymentIds = update.sellerConfirmedIds
+                                                            completedPaymentIds = update.completedIds
+                                                            paymentTimestamps = update.timestamps
+                                                            paymentReferenceNotes = update.referenceNotes
                                                             hasDirtyOrSynced = true
                                                         },
                                                         modifier = Modifier
@@ -1576,7 +1715,7 @@ fun TitleClosingWizardSheet(
                                                     ) {
                                                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                                         Spacer(Modifier.width(4.dp))
-                                                        Text("Mark Paid")
+                                                        Text(if (partyRole == ClosingPartyRole.SELLER) "Confirm Paid" else "Mark Sent")
                                                     }
                                                 }
                                             }
@@ -1647,80 +1786,129 @@ fun TitleClosingWizardSheet(
                             )
 
                             paymentMilestones.forEach { pm ->
-                                val isPaid = completedPaymentIds.contains(pm.id)
-                                val stamp = paymentTimestamps[pm.id]
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isPaid) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isPaid) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .clickable {
-                                            val nowStamp = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(Date())
-                                            if (isPaid) {
-                                                completedPaymentIds = completedPaymentIds - pm.id
-                                                paymentTimestamps = paymentTimestamps - pm.id
-                                            } else {
-                                                completedPaymentIds = completedPaymentIds + pm.id
-                                                paymentTimestamps = paymentTimestamps + (pm.id to nowStamp)
-                                            }
-                                            hasDirtyOrSynced = true
-                                        }
-                                        .testTag("wizard_payment_item_${pm.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPaid) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                                            contentDescription = if (isPaid) "Completed" else "Pending",
-                                            tint = if (isPaid) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(20.dp)
+                                val milestoneState = ClosingConfirmationEngine.resolveMilestoneState(
+                                    milestoneId = pm.id,
+                                    buyerSentIds = buyerSentPaymentIds,
+                                    sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                    legacyCompletedIds = completedPaymentIds
+                                )
+                                DualPartyPaymentMilestoneCard(
+                                    milestone = pm,
+                                    state = milestoneState,
+                                    role = partyRole,
+                                    timestampLabel = paymentTimestamps[pm.id],
+                                    referenceNote = paymentReferenceNotes[pm.id],
+                                    onMarkSent = { refNote ->
+                                        val update = ClosingConfirmationEngine.markBuyerSent(
+                                            milestoneId = pm.id,
+                                            referenceNote = refNote,
+                                            buyerSentIds = buyerSentPaymentIds,
+                                            sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                            completedIds = completedPaymentIds,
+                                            timestamps = paymentTimestamps,
+                                            referenceNotes = paymentReferenceNotes
                                         )
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = pm.title,
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                if (pm.amountUsd > 0L) {
-                                                    Text(
-                                                        text = "\$${nf.format(pm.amountUsd)}",
-                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = pm.detail,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (stamp != null) {
-                                                Text(
-                                                    text = "Paid on $stamp",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
+                                        buyerSentPaymentIds = update.buyerSentIds
+                                        sellerConfirmedPaymentIds = update.sellerConfirmedIds
+                                        completedPaymentIds = update.completedIds
+                                        paymentTimestamps = update.timestamps
+                                        paymentReferenceNotes = update.referenceNotes
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onConfirmReceived = {
+                                        val update = ClosingConfirmationEngine.markSellerConfirmed(
+                                            milestoneId = pm.id,
+                                            buyerSentIds = buyerSentPaymentIds,
+                                            sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                            completedIds = completedPaymentIds,
+                                            timestamps = paymentTimestamps,
+                                            referenceNotes = paymentReferenceNotes
+                                        )
+                                        buyerSentPaymentIds = update.buyerSentIds
+                                        sellerConfirmedPaymentIds = update.sellerConfirmedIds
+                                        completedPaymentIds = update.completedIds
+                                        paymentTimestamps = update.timestamps
+                                        paymentReferenceNotes = update.referenceNotes
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onUndo = {
+                                        val update = ClosingConfirmationEngine.undoMilestone(
+                                            milestoneId = pm.id,
+                                            buyerSentIds = buyerSentPaymentIds,
+                                            sellerConfirmedIds = sellerConfirmedPaymentIds,
+                                            completedIds = completedPaymentIds,
+                                            timestamps = paymentTimestamps,
+                                            referenceNotes = paymentReferenceNotes
+                                        )
+                                        buyerSentPaymentIds = update.buyerSentIds
+                                        sellerConfirmedPaymentIds = update.sellerConfirmedIds
+                                        completedPaymentIds = update.completedIds
+                                        paymentTimestamps = update.timestamps
+                                        paymentReferenceNotes = update.referenceNotes
+                                        hasDirtyOrSynced = true
                                     }
-                                }
+                                )
                             }
                         }
 
-                        // STEP 4: REQUIRED SIGNATURES
-                        3 -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // STAGE 3: SIGN & CONFIRM (Bill of Sale + Dual-Party Promissory Note)
+                        2 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (payLaterEnabled) {
+                                DualPartyPromissorySignatureCard(
+                                    agreementCode = promissoryDocument.agreementCode,
+                                    buyerName = buyerName,
+                                    sellerName = sellerName,
+                                    role = partyRole,
+                                    signatures = noteSignatures,
+                                    onBuyerSignatureChange = { raw ->
+                                        buyerNoteTypedSig = raw
+                                        if (raw.isNotBlank() && buyerNoteIntentAttested) {
+                                            buyerNoteSignedAt = ClosingConfirmationEngine.nowTimestamp()
+                                        } else if (raw.isBlank()) {
+                                            buyerNoteSignedAt = null
+                                        }
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onBuyerAttestChange = { attested ->
+                                        buyerNoteIntentAttested = attested
+                                        buyerNoteSignedAt = if (attested && buyerNoteTypedSig.isNotBlank()) {
+                                            ClosingConfirmationEngine.nowTimestamp()
+                                        } else null
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onSellerSignatureChange = { raw ->
+                                        sellerNoteTypedSig = raw
+                                        if (raw.isNotBlank() && sellerNoteIntentAttested) {
+                                            sellerNoteSignedAt = ClosingConfirmationEngine.nowTimestamp()
+                                        } else if (raw.isBlank()) {
+                                            sellerNoteSignedAt = null
+                                        }
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onSellerAttestChange = { attested ->
+                                        sellerNoteIntentAttested = attested
+                                        sellerNoteSignedAt = if (attested && sellerNoteTypedSig.isNotBlank()) {
+                                            ClosingConfirmationEngine.nowTimestamp()
+                                        } else null
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onSendSummaryToChat = onSendSummaryToChat?.let { sendFn ->
+                                        {
+                                            val summary = ClosingConfirmationEngine.formatDualSignedNoteChatMessage(
+                                                roomCode = activeRoomCode,
+                                                vehicleTitle = vehicleTitle,
+                                                agreementCode = promissoryDocument.agreementCode,
+                                                principalFinancedUsd = promissorySchedule.principalFinancedUsd,
+                                                periodicAmountUsd = promissorySchedule.periodicInstallmentAmountUsd,
+                                                cadence = promissorySchedule.cadence,
+                                                totalInstallments = promissorySchedule.totalInstallments,
+                                                noteSignatures = noteSignatures
+                                            )
+                                            sendFn(summary)
+                                        }
+                                    }
+                                )
+                            }
                             Text(
                                 text = "Confirm each required wet-ink signature below. ${binderDoc.signaturesCompletedCount}/${signatureItems.size} signed.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -1874,52 +2062,97 @@ fun TitleClosingWizardSheet(
                             }
                         }
 
-                        // STEP 5: CO-SIGNER & GUARANTOR ELECTRONIC APPROVAL
-                        4 -> CoSignerApprovalStepContent(
-                            record = coSignerApproval,
-                            vehicleTitle = vehicleTitle,
-                            originStateCode = originState,
-                            destinationStateCode = destState,
-                            salePriceUsd = salePrice,
-                            onUpdate = { coSignerApproval = it }
-                        )
+                        // STAGE 4: EXTRAS & OPTIONAL CHECKS (Progressive disclosure)
+                        3 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Only open the extras your deal or state requires. Everything else stays out of your way.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-                        // STEP 6: BUYER & CO-SIGNER ID / PROOF OF RESIDENCE UPLOADER
-                        5 -> DocumentVerificationStepContent(
-                            attachments = verificationAttachments,
-                            buyerName = buyerName,
-                            coSignerRequired = coSignerApproval.required,
-                            coSignerName = coSignerApproval.fullName,
-                            coSignerContact = coSignerApproval.contact,
-                            coSignerRoleLabel = coSignerApproval.role.label,
-                            vehicleTitle = vehicleTitle,
-                            destinationStateCode = destState,
-                            onAttach = { newDoc ->
-                                verificationAttachments = verificationAttachments
-                                    .filterNot { it.party == newDoc.party && it.docType == newDoc.docType } + newDoc
-                            },
-                            onToggleVerified = { docId ->
-                                verificationAttachments = verificationAttachments.map { att ->
-                                    if (att.id == docId) {
-                                        att.copy(
-                                            status = if (att.status == VerificationDocStatus.VERIFIED) {
-                                                VerificationDocStatus.ATTACHED
-                                            } else {
-                                                VerificationDocStatus.VERIFIED
-                                            }
-                                        )
-                                    } else att
-                                }
-                            },
-                            onRemove = { removed ->
-                                ClosingDocumentVault.deleteFromVault(removed)
-                                verificationAttachments = verificationAttachments.filterNot { it.id == removed.id }
-                            },
-                            onOpenCoSignerStep = { currentStep = 4 }
-                        )
+                            ExtrasProgressiveCard(
+                                title = "Co-Signer or Guarantor",
+                                subtitle = if (coSignerApproval.required) "Required for this deal — capture approval." else "Add a co-buyer or backup guarantor if needed.",
+                                statusLabel = when {
+                                    !coSignerApproval.required -> "Optional"
+                                    progressSummary.coSignerPending -> "Pending"
+                                    else -> "Done"
+                                },
+                                isRequired = coSignerApproval.required,
+                                isDone = coSignerApproval.required && !progressSummary.coSignerPending,
+                                icon = Icons.Rounded.SupervisedUserCircle,
+                                initiallyExpanded = coSignerApproval.required,
+                                testTag = "wizard_extra_cosigner_card"
+                            ) {
+                                CoSignerApprovalStepContent(
+                                    record = coSignerApproval,
+                                    vehicleTitle = vehicleTitle,
+                                    originStateCode = originState,
+                                    destinationStateCode = destState,
+                                    salePriceUsd = salePrice,
+                                    onUpdate = { coSignerApproval = it; hasDirtyOrSynced = true }
+                                )
+                            }
 
-                        // STEP 7: WITNESSES & NOTARIZATION
-                        6 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ExtrasProgressiveCard(
+                                title = "ID & Proof of Residence Vault",
+                                subtitle = "${verificationAttachments.size} document${if (verificationAttachments.size == 1) "" else "s"} attached privately for closing hashes.",
+                                statusLabel = if (verificationAttachments.isNotEmpty()) "${verificationAttachments.size} added" else "Optional",
+                                isRequired = false,
+                                isDone = verificationAttachments.isNotEmpty() && progressSummary.remainingVerificationDocs == 0,
+                                icon = Icons.Rounded.Badge,
+                                initiallyExpanded = false,
+                                testTag = "wizard_extra_docs_card"
+                            ) {
+                                DocumentVerificationStepContent(
+                                    attachments = verificationAttachments,
+                                    buyerName = buyerName,
+                                    coSignerRequired = coSignerApproval.required,
+                                    coSignerName = coSignerApproval.fullName,
+                                    coSignerContact = coSignerApproval.contact,
+                                    coSignerRoleLabel = coSignerApproval.role.label,
+                                    vehicleTitle = vehicleTitle,
+                                    destinationStateCode = destState,
+                                    onAttach = { newDoc ->
+                                        verificationAttachments = verificationAttachments
+                                            .filterNot { it.party == newDoc.party && it.docType == newDoc.docType } + newDoc
+                                    },
+                                    onToggleVerified = { docId ->
+                                        verificationAttachments = verificationAttachments.map { att ->
+                                            if (att.id == docId) {
+                                                att.copy(
+                                                    status = if (att.status == VerificationDocStatus.VERIFIED) {
+                                                        VerificationDocStatus.ATTACHED
+                                                    } else {
+                                                        VerificationDocStatus.VERIFIED
+                                                    }
+                                                )
+                                            } else att
+                                        }
+                                    },
+                                    onRemove = { removed ->
+                                        ClosingDocumentVault.deleteFromVault(removed)
+                                        verificationAttachments = verificationAttachments.filterNot { it.id == removed.id }
+                                    },
+                                    onOpenCoSignerStep = { currentStep = ClosingStage.EXTRAS.index }
+                                )
+                            }
+
+                            ExtrasProgressiveCard(
+                                title = "Notary & Witnesses",
+                                subtitle = if (comparison.requiresNotaryBlockInBinder) "Required by ${comparison.destinationRule.stateCode} — do not pre-sign." else "Optional unless meeting at a bank or notary.",
+                                statusLabel = when {
+                                    comparison.requiresNotaryBlockInBinder && progressSummary.notaryGuardrailPending -> "Required"
+                                    comparison.requiresNotaryBlockInBinder -> "Ready"
+                                    else -> "Optional"
+                                },
+                                isRequired = comparison.requiresNotaryBlockInBinder,
+                                isDone = comparison.requiresNotaryBlockInBinder && !progressSummary.notaryGuardrailPending,
+                                icon = Icons.Rounded.Gavel,
+                                initiallyExpanded = comparison.requiresNotaryBlockInBinder,
+                                testTag = "wizard_extra_notary_card"
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (comparison.requiresNotaryBlockInBinder) Color(0xFFFEF3C7) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -2041,21 +2274,53 @@ fun TitleClosingWizardSheet(
                                     )
                                 }
                             }
+                                }
+                            }
+
+                            val quizAllAnswered = quizEvaluation.totalQuestions > 0 &&
+                                quizEvaluation.answeredCount >= quizEvaluation.totalQuestions
+                            ExtrasProgressiveCard(
+                                title = "Quick Safety Check Quiz",
+                                subtitle = "Short refresher on as-is rules, title release, and safe payments.",
+                                statusLabel = if (quizAllAnswered) quizEvaluation.summaryBadge() else "Optional",
+                                isRequired = false,
+                                isDone = quizEvaluation.passed,
+                                icon = Icons.Rounded.Quiz,
+                                initiallyExpanded = false,
+                                testTag = "wizard_extra_quiz_card"
+                            ) {
+                                ClosingKnowledgeQuizStepContent(
+                                    questions = quizQuestions,
+                                    selectedAnswers = quizAnswers,
+                                    evaluation = quizEvaluation,
+                                    onSelectAnswer = { questionId, optionIdx ->
+                                        quizAnswers = quizAnswers + (questionId to optionIdx)
+                                        hasDirtyOrSynced = true
+                                    },
+                                    onResetQuiz = { quizAnswers = emptyMap() }
+                                )
+                            }
                         }
 
-                        // STEP 8: PRE-SIGNING KNOWLEDGE QUIZ (WARRANTY LAWS & ESCROW)
-                        7 -> ClosingKnowledgeQuizStepContent(
-                            questions = quizQuestions,
-                            selectedAnswers = quizAnswers,
-                            evaluation = quizEvaluation,
-                            onSelectAnswer = { questionId, optionIdx ->
-                                quizAnswers = quizAnswers + (questionId to optionIdx)
-                            },
-                            onResetQuiz = { quizAnswers = emptyMap() }
-                        )
-
-                        // STEP 9: UNIFIED CLOSING BINDER PDF
-                        8 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        // STAGE 5: UNIFIED CLOSING PACKET & EXPORT
+                        4 -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = {
+                                    unifiedPacketInitialTab = ClosingPacketTab.BILL_OF_SALE
+                                    showUnifiedPacket = true
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .testTag("wizard_open_unified_packet_button")
+                            ) {
+                                Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (payLaterEnabled) "Open Packet (Bill, Note & Log)" else "Open Packet (Bill & Log)",
+                                    maxLines = 1
+                                )
+                            }
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
@@ -2377,7 +2642,10 @@ fun TitleClosingWizardSheet(
                                         )
                                     }
                                     Button(
-                                        onClick = { showPromissoryNotePreview = true },
+                                        onClick = {
+                                            unifiedPacketInitialTab = ClosingPacketTab.PROMISSORY_NOTE
+                                            showUnifiedPacket = true
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
@@ -2385,7 +2653,7 @@ fun TitleClosingWizardSheet(
                                     ) {
                                         Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Preview & Sign Promissory Note Agreement", maxLines = 1)
+                                        Text("Preview & Sign in Packet", maxLines = 1)
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -2567,13 +2835,22 @@ fun TitleClosingWizardSheet(
         }
     }
 
-    if (showBillOfSalePreview) {
-        BillOfSalePreviewModal(
-            doc = billOfSaleDoc,
+    if (showBillOfSalePreview || showUnifiedPacket) {
+        UnifiedClosingPacketDialog(
+            payLaterEnabled = payLaterEnabled,
+            initialTab = if (showBillOfSalePreview) ClosingPacketTab.BILL_OF_SALE else unifiedPacketInitialTab,
+            billOfSaleDoc = billOfSaleDoc,
+            promissoryDoc = promissoryDocument,
+            auditTrailDoc = auditTrailDoc,
+            role = partyRole,
             odometerMilesInput = odometerMilesInput,
             odometerBrand = odometerBrand,
             sellerTypedESig = signatureTimestamps[StateBillOfSalePdfExporter.KEY_SELLER_ESIGN].orEmpty(),
             buyerTypedESig = signatureTimestamps[StateBillOfSalePdfExporter.KEY_BUYER_ESIGN].orEmpty(),
+            noteSignatures = noteSignatures,
+            buyerSentPaymentIds = buyerSentPaymentIds,
+            sellerConfirmedPaymentIds = sellerConfirmedPaymentIds,
+            paymentReferenceNotes = paymentReferenceNotes,
             onOdometerMilesChange = {
                 odometerMilesInput = it
                 hasDirtyOrSynced = true
@@ -2600,27 +2877,81 @@ fun TitleClosingWizardSheet(
                 }
                 hasDirtyOrSynced = true
             },
-            onSavePdf = {
+            onBuyerNoteSigChange = { raw ->
+                buyerNoteTypedSig = raw
+                buyerNoteSignedAt = if (raw.isNotBlank() && buyerNoteIntentAttested) {
+                    ClosingConfirmationEngine.nowTimestamp()
+                } else if (raw.isBlank()) null else buyerNoteSignedAt
+                hasDirtyOrSynced = true
+            },
+            onBuyerNoteAttestChange = { attested ->
+                buyerNoteIntentAttested = attested
+                buyerNoteSignedAt = if (attested && buyerNoteTypedSig.isNotBlank()) {
+                    ClosingConfirmationEngine.nowTimestamp()
+                } else null
+                hasDirtyOrSynced = true
+            },
+            onSellerNoteSigChange = { raw ->
+                sellerNoteTypedSig = raw
+                sellerNoteSignedAt = if (raw.isNotBlank() && sellerNoteIntentAttested) {
+                    ClosingConfirmationEngine.nowTimestamp()
+                } else if (raw.isBlank()) null else sellerNoteSignedAt
+                hasDirtyOrSynced = true
+            },
+            onSellerNoteAttestChange = { attested ->
+                sellerNoteIntentAttested = attested
+                sellerNoteSignedAt = if (attested && sellerNoteTypedSig.isNotBlank()) {
+                    ClosingConfirmationEngine.nowTimestamp()
+                } else null
+                hasDirtyOrSynced = true
+            },
+            onSaveBillOfSale = {
                 saveBillOfSaleLauncher.launch(StateBillOfSalePdfExporter.suggestedFileName(billOfSaleDoc))
             },
-            onSharePdf = {
-                billOfSaleGeneratedAt = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(Date())
+            onShareBillOfSale = {
+                billOfSaleGeneratedAt = ClosingConfirmationEngine.nowTimestamp()
                 hasDirtyOrSynced = true
                 StateBillOfSalePdfExporter.sharePdf(context, billOfSaleDoc)
             },
-            onPrintPdf = {
-                billOfSaleGeneratedAt = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.US).format(Date())
+            onPrintBillOfSale = {
+                billOfSaleGeneratedAt = ClosingConfirmationEngine.nowTimestamp()
                 hasDirtyOrSynced = true
                 StateBillOfSalePdfExporter.printPdf(context, billOfSaleDoc)
             },
-            onDismiss = { showBillOfSalePreview = false }
-        )
-    }
-
-    if (showPromissoryNotePreview) {
-        PromissoryNotePdfDialog(
-            document = promissoryDocument,
-            onDismiss = { showPromissoryNotePreview = false }
+            onSavePromissoryNote = {
+                saveNotePdfLauncher.launch(PromissoryNotePdfExporter.suggestedFileName(promissoryDocument))
+            },
+            onSharePromissoryNote = {
+                PromissoryNotePdfExporter.sharePdf(context, promissoryDocument)
+            },
+            onPrintPromissoryNote = {
+                PromissoryNotePdfExporter.printPdf(context, promissoryDocument)
+            },
+            onSaveAuditTrail = {
+                saveAuditPdfLauncher.launch(ClosingAuditTrailPdfExporter.suggestedFileName(auditTrailDoc))
+            },
+            onShareAuditTrail = {
+                ClosingAuditTrailPdfExporter.sharePdf(context, auditTrailDoc)
+            },
+            onSendNoteSummaryToChat = onSendSummaryToChat?.let { sendFn ->
+                {
+                    val summary = ClosingConfirmationEngine.formatDualSignedNoteChatMessage(
+                        roomCode = activeRoomCode,
+                        vehicleTitle = vehicleTitle,
+                        agreementCode = promissoryDocument.agreementCode,
+                        principalFinancedUsd = promissorySchedule.principalFinancedUsd,
+                        periodicAmountUsd = promissorySchedule.periodicInstallmentAmountUsd,
+                        cadence = promissorySchedule.cadence,
+                        totalInstallments = promissorySchedule.totalInstallments,
+                        noteSignatures = noteSignatures
+                    )
+                    sendFn(summary)
+                }
+            },
+            onDismiss = {
+                showBillOfSalePreview = false
+                showUnifiedPacket = false
+            }
         )
     }
 }

@@ -20,6 +20,7 @@ class LocalNotificationHelper(private val context: Context) {
         const val CHANNEL_MESSAGES = "drive_local_messages"
         const val CHANNEL_SAVED_SEARCHES = "drive_local_saved_searches"
         const val CHANNEL_TITLE_CLOSING = "drive_local_title_closing"
+        const val CHANNEL_GIG_LEASE = "drive_local_gig_lease"
 
         fun buildCoSignerSignedContent(
             signerName: String,
@@ -67,9 +68,18 @@ class LocalNotificationHelper(private val context: Context) {
                 description = "Alerts immediately when a co-signer or guarantor completes electronic approval"
             }
 
+            val gigLeaseChannel = NotificationChannel(
+                CHANNEL_GIG_LEASE,
+                "Rent-to-Own Application Updates",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alerts when a gig-lease application moves to Approved or Action Needed"
+            }
+
             manager.createNotificationChannel(messagesChannel)
             manager.createNotificationChannel(searchChannel)
             manager.createNotificationChannel(closingChannel)
+            manager.createNotificationChannel(gigLeaseChannel)
         }
     }
 
@@ -181,6 +191,43 @@ class LocalNotificationHelper(private val context: Context) {
             stateCode = stateCode
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_TITLE_CLOSING)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(notificationId, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    fun notifyGigLeaseStatusChange(
+        applicationId: String,
+        title: String,
+        body: String
+    ): Boolean {
+        if (!hasNotificationPermission()) return false
+        ensureChannels()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val notificationId = "gig_lease_$applicationId".hashCode()
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_GIG_LEASE)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(body)
