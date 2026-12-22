@@ -299,6 +299,46 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `explore keyword matches separate terms year vin and description`() {
+    val car = CarListing(
+      id = "searchable_car",
+      title = "Clean commuter sedan",
+      make = "Honda",
+      model = "Civic",
+      year = 2023L,
+      vin = "1HGCV1F34LA012345",
+      description = "Well maintained with low miles",
+      city = "Austin, TX"
+    )
+    val loc = LocationFilterState(limitByRadius = false)
+
+    assertTrue(
+      matchesExploreFilters(
+        car,
+        5.0,
+        loc,
+        ExploreFilterState(keyword = "2023 Honda")
+      )
+    )
+    assertTrue(
+      matchesExploreFilters(
+        car,
+        5.0,
+        loc,
+        ExploreFilterState(keyword = "LA012345 Civic")
+      )
+    )
+    assertFalse(
+      matchesExploreFilters(
+        car,
+        5.0,
+        loc,
+        ExploreFilterState(keyword = "Toyota 2023")
+      )
+    )
+  }
+
+  @Test
   fun `city presets include North Texas and Louisiana cities`() {
     val labels = MarketplaceConstants.CITY_PRESETS.map { it.label }
     assertTrue("Richardson, TX" in labels)
