@@ -29,6 +29,30 @@ service cloud.firestore {
     }
 
     // --- DOMAIN VALIDATION HELPERS ---
+    function isValidTrueCostAssumptions(data) {
+      return data is map &&
+             data.keys().hasAll(['downPaymentUsd', 'loanTermMonths', 'aprPercent', 'annualMiles', 'savedAt']) &&
+             data.keys().hasOnly([
+               'downPaymentUsd', 'loanTermMonths', 'aprPercent', 'annualMiles',
+               'fuelPricePerGallon', 'electricityPricePerKwh',
+               'monthlyInsuranceUsd', 'monthlyMaintenanceUsd',
+               'registrationStateCode', 'registrationCountyName', 'registrationCityName',
+               'savedAt'
+             ]) &&
+             data.downPaymentUsd is int && data.downPaymentUsd >= 0 && data.downPaymentUsd <= 10000000 &&
+             data.loanTermMonths is int && data.loanTermMonths >= 12 && data.loanTermMonths <= 84 &&
+             data.aprPercent is number && data.aprPercent >= 0 && data.aprPercent <= 25 &&
+             data.annualMiles is int && data.annualMiles >= 0 && data.annualMiles <= 500000 &&
+             (!('fuelPricePerGallon' in data) || data.fuelPricePerGallon == null || (data.fuelPricePerGallon is number && data.fuelPricePerGallon >= 0 && data.fuelPricePerGallon <= 25)) &&
+             (!('electricityPricePerKwh' in data) || data.electricityPricePerKwh == null || (data.electricityPricePerKwh is number && data.electricityPricePerKwh >= 0 && data.electricityPricePerKwh <= 5)) &&
+             (!('monthlyInsuranceUsd' in data) || data.monthlyInsuranceUsd == null || (data.monthlyInsuranceUsd is number && data.monthlyInsuranceUsd >= 0 && data.monthlyInsuranceUsd <= 10000)) &&
+             (!('monthlyMaintenanceUsd' in data) || data.monthlyMaintenanceUsd == null || (data.monthlyMaintenanceUsd is number && data.monthlyMaintenanceUsd >= 0 && data.monthlyMaintenanceUsd <= 10000)) &&
+             (!('registrationStateCode' in data) || data.registrationStateCode == null || isValidStateCode(data.registrationStateCode)) &&
+             (!('registrationCountyName' in data) || data.registrationCountyName == null || (data.registrationCountyName is string && data.registrationCountyName.size() <= 80)) &&
+             (!('registrationCityName' in data) || data.registrationCityName == null || (data.registrationCityName is string && data.registrationCityName.size() <= 80)) &&
+             isValidTimestamp(data.savedAt);
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 50 &&
@@ -40,6 +64,7 @@ service cloud.firestore {
              data.notifySavedSearches is bool &&
              (!('verifiedSeller' in data) || data.verifiedSeller is bool) &&
              (!('verifiedAt' in data) || data.verifiedAt == null || isValidTimestamp(data.verifiedAt)) &&
+             (!('trueCostAssumptions' in data) || data.trueCostAssumptions == null || isValidTrueCostAssumptions(data.trueCostAssumptions)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -394,7 +419,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'displayName', 'email', 'city', 'bio',
                          'preferredRadiusMiles', 'notifyMessages', 'notifySavedSearches',
-                         'verifiedSeller', 'verifiedAt', 'createdAt', 'updatedAt'
+                         'verifiedSeller', 'verifiedAt', 'trueCostAssumptions', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidUserProfile(incoming());
 
@@ -407,7 +432,7 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'displayName', 'email', 'city', 'bio',
                          'preferredRadiusMiles', 'notifyMessages', 'notifySavedSearches',
-                         'verifiedSeller', 'verifiedAt', 'updatedAt'
+                         'verifiedSeller', 'verifiedAt', 'trueCostAssumptions', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -1879,6 +1904,206 @@ service cloud.firestore {
                        isValidId(auctionId) &&
                        resource.data.sellerId == request.auth.uid &&
                        resource.data.totalBidsCount == 0;
+    }
+
+    // --- DRIVESURE PRE-PURCHASE VEHICLE INSPECTIONS ---
+    function isValidInspectionPhoto(p) {
+      return p is map &&
+             p.imageBase64 is string && p.imageBase64.size() >= 1 && p.imageBase64.size() <= 160000 &&
+             p.caption is string && p.caption.size() <= 120;
+    }
+
+    function isValidDriveSureInspection(d, inspectionId) {
+      let photos = d.photos;
+      return d.inspectionId == inspectionId &&
+             isValidId(d.listingId) &&
+             d.vehicleTitle is string && d.vehicleTitle.size() >= 1 && d.vehicleTitle.size() <= 120 &&
+             (!('closingRoomId' in d) || d.closingRoomId == null || isValidId(d.closingRoomId)) &&
+             isValidId(d.buyerId) &&
+             isValidId(d.sellerId) &&
+             d.buyerId != d.sellerId &&
+             d.buyerName is string && d.buyerName.size() >= 1 && d.buyerName.size() <= 50 &&
+             d.sellerName is string && d.sellerName.size() >= 1 && d.sellerName.size() <= 50 &&
+             d.participantIds == [d.buyerId, d.sellerId] &&
+             d.status in ['REQUESTED', 'COUNTER_PROPOSED', 'ACCEPTED', 'DECLINED', 'CANCELLED', 'REPORT_IN_PROGRESS', 'COMPLETED'] &&
+             d.proposedDateTimeLabel is string && d.proposedDateTimeLabel.size() >= 3 && d.proposedDateTimeLabel.size() <= 80 &&
+             d.proposedLocation is string && d.proposedLocation.size() >= 3 && d.proposedLocation.size() <= 160 &&
+             d.buyerMessage is string && d.buyerMessage.size() <= 400 &&
+             d.responseNote is string && d.responseNote.size() <= 300 &&
+             d.lastProposalByUid in [d.buyerId, d.sellerId] &&
+             d.lastProposalByRole in ['BUYER', 'SELLER'] &&
+             d.activityLog is list && d.activityLog.size() >= 1 && d.activityLog.size() <= 30 &&
+             d.inspectorName is string && d.inspectorName.size() <= 80 &&
+             d.inspectorCredentials is string && d.inspectorCredentials.size() <= 120 &&
+             d.checklistItems is list && d.checklistItems.size() == 16 &&
+             photos is list && photos.size() <= 3 &&
+             (photos.size() < 1 || isValidInspectionPhoto(photos[0])) &&
+             (photos.size() < 2 || isValidInspectionPhoto(photos[1])) &&
+             (photos.size() < 3 || isValidInspectionPhoto(photos[2])) &&
+             d.lastEditedByUid in [d.buyerId, d.sellerId] &&
+             d.lastEditedByName is string && d.lastEditedByName.size() >= 1 && d.lastEditedByName.size() <= 50 &&
+             d.lastEditedByRole in ['BUYER', 'SELLER'] &&
+             (!('finalizedAt' in d) || d.finalizedAt == null || isValidTimestamp(d.finalizedAt)) &&
+             d.disclaimerAcknowledged is bool &&
+             isValidTimestamp(d.createdAt) &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidInspectionUpdateCore(oldData, newData, inspectionId, uid) {
+      let oldStatus = oldData.status;
+      let newStatus = newData.status;
+      let affected = newData.diff(oldData).affectedKeys();
+      let isBuyer = uid == oldData.buyerId;
+      let isSeller = uid == oldData.sellerId;
+      let openReq = oldStatus in ['REQUESTED', 'COUNTER_PROPOSED'];
+      let editable = oldStatus in ['ACCEPTED', 'REPORT_IN_PROGRESS'];
+      let notFinal = newData.disclaimerAcknowledged == false && (!('finalizedAt' in newData) || newData.finalizedAt == null);
+
+      return newData.inspectionId == inspectionId &&
+             newData.listingId == oldData.listingId &&
+             newData.buyerId == oldData.buyerId &&
+             newData.sellerId == oldData.sellerId &&
+             newData.participantIds == oldData.participantIds &&
+             newData.createdAt == oldData.createdAt &&
+             isValidTimestamp(newData.updatedAt) &&
+             newData.activityLog is list && newData.activityLog.size() >= 1 && newData.activityLog.size() <= 30 &&
+             newData.checklistItems is list && newData.checklistItems.size() == 16 &&
+             newData.photos is list && newData.photos.size() <= 3 &&
+             (newData.photos.size() < 1 || isValidInspectionPhoto(newData.photos[0])) &&
+             (newData.photos.size() < 2 || isValidInspectionPhoto(newData.photos[1])) &&
+             (newData.photos.size() < 3 || isValidInspectionPhoto(newData.photos[2])) && (
+               (affected.hasOnly(['closingRoomId', 'updatedAt']) && isValidId(newData.closingRoomId)) ||
+               (openReq && newStatus == 'ACCEPTED' && uid != oldData.lastProposalByUid && notFinal &&
+                newData.lastEditedByUid == uid &&
+                affected.hasOnly(['status', 'responseNote', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'activityLog', 'updatedAt'])) ||
+               (openReq && newStatus == 'COUNTER_PROPOSED' && notFinal &&
+                newData.lastProposalByUid == uid && newData.lastEditedByUid == uid &&
+                ((isBuyer && newData.lastProposalByRole == 'BUYER') || (isSeller && newData.lastProposalByRole == 'SELLER')) &&
+                newData.proposedDateTimeLabel is string && newData.proposedDateTimeLabel.size() >= 3 && newData.proposedDateTimeLabel.size() <= 80 &&
+                newData.proposedLocation is string && newData.proposedLocation.size() >= 3 && newData.proposedLocation.size() <= 160 &&
+                affected.hasOnly(['status', 'proposedDateTimeLabel', 'proposedLocation', 'responseNote', 'lastProposalByUid', 'lastProposalByRole', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'activityLog', 'updatedAt'])) ||
+               (openReq && newStatus == 'DECLINED' && isSeller && notFinal && newData.lastEditedByUid == uid &&
+                affected.hasOnly(['status', 'responseNote', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'activityLog', 'updatedAt'])) ||
+               (openReq && newStatus == 'CANCELLED' && isBuyer && notFinal && newData.lastEditedByUid == uid &&
+                affected.hasOnly(['status', 'responseNote', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'activityLog', 'updatedAt'])) ||
+               (editable && newStatus == 'REPORT_IN_PROGRESS' && notFinal && newData.lastEditedByUid == uid &&
+                affected.hasOnly(['status', 'inspectorName', 'inspectorCredentials', 'checklistItems', 'photos', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'activityLog', 'updatedAt'])) ||
+               (editable && newStatus == 'COMPLETED' && newData.disclaimerAcknowledged == true &&
+                newData.finalizedByUid == uid && isValidTimestamp(newData.finalizedAt) &&
+                ((isBuyer && newData.finalizedByRole == 'BUYER') || (isSeller && newData.finalizedByRole == 'SELLER')) &&
+                affected.hasOnly(['status', 'inspectorName', 'inspectorCredentials', 'checklistItems', 'photos', 'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole', 'finalizedByUid', 'finalizedByName', 'finalizedByRole', 'finalizedAt', 'disclaimerAcknowledged', 'activityLog', 'updatedAt']))
+             );
+    }
+
+    match /inspections/{inspectionId} {
+      allow get, list: if isSignedIn() &&
+                          request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(inspectionId) &&
+                       incoming().keys().hasAll([
+                         'inspectionId', 'listingId', 'vehicleTitle', 'buyerId', 'buyerName',
+                         'sellerId', 'sellerName', 'participantIds', 'status',
+                         'proposedDateTimeLabel', 'proposedLocation', 'buyerMessage', 'responseNote',
+                         'lastProposalByUid', 'lastProposalByRole', 'activityLog',
+                         'inspectorName', 'inspectorCredentials', 'checklistItems', 'photos',
+                         'lastEditedByUid', 'lastEditedByName', 'lastEditedByRole',
+                         'disclaimerAcknowledged', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDriveSureInspection(incoming(), inspectionId) &&
+                       incoming().buyerId == request.auth.uid &&
+                       incoming().status == 'REQUESTED' &&
+                       incoming().lastProposalByUid == request.auth.uid &&
+                       incoming().lastProposalByRole == 'BUYER' &&
+                       incoming().lastEditedByUid == request.auth.uid &&
+                       incoming().lastEditedByRole == 'BUYER' &&
+                       (!('finalizedByUid' in incoming()) || incoming().finalizedByUid == null) &&
+                       (!('finalizedAt' in incoming()) || incoming().finalizedAt == null) &&
+                       incoming().disclaimerAcknowledged == false;
+
+      allow update: if isSignedIn() &&
+                       isValidId(inspectionId) &&
+                       request.auth.uid in existing().participantIds &&
+                       !(existing().status in ['COMPLETED', 'DECLINED', 'CANCELLED']) &&
+                       isValidInspectionUpdateCore(existing(), incoming(), inspectionId, request.auth.uid);
+
+      allow delete: if false;
+    }
+
+    // --- LISTING PERFORMANCE: PRIVACY-CONSCIOUS VIEWS & SAVES ---
+    function isValidCompositePerfId(id) {
+      return id is string &&
+             id.size() >= 3 &&
+             id.size() <= 300 &&
+             id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function endsWithUidSuffix(docId, uid) {
+      let suffix = '_' + uid;
+      return isValidCompositePerfId(docId) &&
+             docId.size() > suffix.size() &&
+             docId[docId.size() - suffix.size() : docId.size()] == suffix;
+    }
+
+    function isValidPerfEventPayload(data) {
+      return data.keys().hasAll(['listingId', 'sellerId', 'dayKey', 'epochDay', 'createdAt']) &&
+             data.keys().hasOnly(['listingId', 'sellerId', 'dayKey', 'epochDay', 'createdAt']) &&
+             isValidId(data.listingId) &&
+             isValidId(data.sellerId) &&
+             data.dayKey is string &&
+             data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.epochDay is int &&
+             data.epochDay >= 18000 &&
+             data.epochDay <= 50000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidActiveTargetListing(listingId, expectedSellerId, actorUid) {
+      let targetPath = /databases/$(database)/documents/listings/$(listingId);
+      return exists(targetPath) &&
+             get(targetPath).data.sellerId == expectedSellerId &&
+             get(targetPath).data.status == 'active' &&
+             actorUid != expectedSellerId;
+    }
+
+    match /listingViews/{viewId} {
+      // Sellers read/list their own performance views; viewers may get their own deterministic daily key to prevent duplicate writes.
+      allow get: if isSignedIn() &&
+                    (
+                      (resource != null && resource.data.sellerId == request.auth.uid) ||
+                      endsWithUidSuffix(viewId, request.auth.uid)
+                    );
+
+      allow list: if isSignedIn() &&
+                     resource.data.sellerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidCompositePerfId(viewId) &&
+                       isValidPerfEventPayload(incoming()) &&
+                       viewId == (incoming().listingId + '_' + incoming().dayKey + '_' + request.auth.uid) &&
+                       isValidActiveTargetListing(incoming().listingId, incoming().sellerId, request.auth.uid);
+
+      allow update, delete: if false;
+    }
+
+    match /listingSaves/{saveId} {
+      allow get: if isSignedIn() &&
+                    resource != null &&
+                    resource.data.sellerId == request.auth.uid;
+
+      allow list: if isSignedIn() &&
+                     resource.data.sellerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidCompositePerfId(saveId) &&
+                       isValidPerfEventPayload(incoming()) &&
+                       saveId == (incoming().listingId + '_' + request.auth.uid) &&
+                       isValidActiveTargetListing(incoming().listingId, incoming().sellerId, request.auth.uid);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+                       endsWithUidSuffix(saveId, request.auth.uid);
     }
   }
 }

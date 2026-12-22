@@ -218,6 +218,67 @@ object JurisdictionRegistrationEngine {
         countyRule.cities.firstOrNull { it.cityName.equals(cityName, ignoreCase = true) }
             ?: countyRule.cities.first()
 
+    sealed interface ResolvedJurisdictionResult {
+        data class Supported(
+            val stateRule: StateRegistrationRule,
+            val countyRule: CountyFeeRule,
+            val cityRule: CityRule
+        ) : ResolvedJurisdictionResult
+
+        data class Incomplete(val reason: String) : ResolvedJurisdictionResult
+
+        data class Unsupported(val reason: String) : ResolvedJurisdictionResult
+    }
+
+    /**
+     * Resolves an exact State -> County -> City hierarchy against [SUPPORTED_STATES]
+     * without substituting any default or listing fallback when input is missing or unsupported.
+     */
+    fun resolveExactJurisdiction(
+        stateCode: String?,
+        countyName: String?,
+        cityName: String?
+    ): ResolvedJurisdictionResult {
+        val cleanState = stateCode?.trim().orEmpty()
+        val cleanCounty = countyName?.trim().orEmpty()
+        val cleanCity = cityName?.trim().orEmpty()
+
+        val missing = buildList {
+            if (cleanState.isEmpty()) add("state")
+            if (cleanCounty.isEmpty()) add("county")
+            if (cleanCity.isEmpty()) add("city")
+        }
+        if (missing.isNotEmpty()) {
+            return ResolvedJurisdictionResult.Incomplete(
+                "Select registration ${missing.joinToString(", ")}"
+            )
+        }
+
+        val state = SUPPORTED_STATES.firstOrNull {
+            it.stateCode.equals(cleanState, ignoreCase = true)
+        } ?: return ResolvedJurisdictionResult.Unsupported(
+            "Unsupported registration state: $cleanState"
+        )
+
+        val county = state.counties.firstOrNull {
+            it.countyName.equals(cleanCounty, ignoreCase = true)
+        } ?: return ResolvedJurisdictionResult.Unsupported(
+            "Unsupported county \"$cleanCounty\" for ${state.stateCode}"
+        )
+
+        val city = county.cities.firstOrNull {
+            it.cityName.equals(cleanCity, ignoreCase = true)
+        } ?: return ResolvedJurisdictionResult.Unsupported(
+            "Unsupported city \"$cleanCity\" in ${county.countyName}, ${state.stateCode}"
+        )
+
+        return ResolvedJurisdictionResult.Supported(
+            stateRule = state,
+            countyRule = county,
+            cityRule = city
+        )
+    }
+
     fun defaultDraftForListing(listing: CarListing?): RegistrationPrepDraft {
         val rawCity = listing?.city?.trim().orEmpty()
         val listingId = listing?.id.orEmpty()

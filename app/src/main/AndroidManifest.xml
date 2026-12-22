@@ -46,6 +46,10 @@
             android:name=".data.notification.TitleReminderReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".data.notification.GigLeaseReminderReceiver"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

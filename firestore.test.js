@@ -2845,11 +2845,604 @@ test("Gig lease applications enforce owner-only access, valid plan/status enums,
   );
 });
 
+// --- DRIVESURE PRE-PURCHASE VEHICLE INSPECTIONS ---
+function defaultInspectionChecklist() {
+  return [
+    { itemId: "ext_panels", sectionKey: "EXTERIOR_BODY", label: "Body panels, gaps & paint consistency", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "ext_glass_lights", sectionKey: "EXTERIOR_BODY", label: "Windshield, glass & exterior lights", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "ext_underbody", sectionKey: "EXTERIOR_BODY", label: "Frame, rocker panels & underbody rust", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "int_warnings", sectionKey: "INTERIOR_ELECTRONICS", label: "Dashboard warning lights at startup", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "int_hvac_tech", sectionKey: "INTERIOR_ELECTRONICS", label: "Infotainment, gauges, A/C & heater", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "int_safety", sectionKey: "INTERIOR_ELECTRONICS", label: "Seats, seatbelts, windows & locks", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "eng_cold_start", sectionKey: "ENGINE_MECHANICAL", label: "Cold start, idle stability & engine noise", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "eng_fluids", sectionKey: "ENGINE_MECHANICAL", label: "Oil, coolant, brake fluid & visible leaks", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "eng_belts_battery", sectionKey: "ENGINE_MECHANICAL", label: "Belts, hoses, wiring & battery terminals", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "eng_exhaust", sectionKey: "ENGINE_MECHANICAL", label: "Exhaust smoke, odors & catalytic area", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "tbs_tires", sectionKey: "TIRES_BRAKES_SUSPENSION", label: "Tire tread depth, even wear & sidewalls", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "tbs_brakes", sectionKey: "TIRES_BRAKES_SUSPENSION", label: "Brake pad thickness, rotors & pedal feel", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "tbs_suspension", sectionKey: "TIRES_BRAKES_SUSPENSION", label: "Shocks, struts, bushings & steering play", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "drv_accel_shift", sectionKey: "TEST_DRIVE_VIN", label: "Acceleration, transmission shifts & clutch", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "drv_brake_align", sectionKey: "TEST_DRIVE_VIN", label: "Straight braking, alignment & vibrations", result: "NOT_INSPECTED", notes: "" },
+    { itemId: "drv_vin_odo", sectionKey: "TEST_DRIVE_VIN", label: "Dashboard/door VIN & odometer match", result: "NOT_INSPECTED", notes: "" },
+  ];
+}
 
+function validInspectionCreatePayload(inspectionId, buyerId = BOB_UID, sellerId = ALICE_UID, overrides = {}) {
+  const ts = pastDate(4000);
+  return {
+    inspectionId,
+    listingId: "listing_civic_01",
+    vehicleTitle: "2022 Honda Civic Touring",
+    buyerId,
+    buyerName: "Bob B.",
+    sellerId,
+    sellerName: "Alice M.",
+    participantIds: [buyerId, sellerId],
+    status: "REQUESTED",
+    proposedDateTimeLabel: "Sat, Dec 26 · 10:30 AM",
+    proposedLocation: "Main Street Auto Service, Austin TX",
+    buyerMessage: "Happy to meet at any public shop nearby.",
+    responseNote: "",
+    lastProposalByUid: buyerId,
+    lastProposalByRole: "BUYER",
+    activityLog: [
+      {
+        actorUid: buyerId,
+        actorName: "Bob B.",
+        actorRole: "BUYER",
+        actionType: "REQUESTED",
+        summary: "Requested inspection for Sat, Dec 26 · 10:30 AM",
+        timestampLabel: "Dec 22, 2026 · 9:45 AM",
+      },
+    ],
+    inspectorName: "",
+    inspectorCredentials: "",
+    checklistItems: defaultInspectionChecklist(),
+    photos: [],
+    lastEditedByUid: buyerId,
+    lastEditedByName: "Bob B.",
+    lastEditedByRole: "BUYER",
+    disclaimerAcknowledged: false,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
 
+test("DriveSure Inspection: buyer request, outsider isolation, counter/accept, checklist drafts, photo caps, and locked finalization", async () => {
+  const inspId = "insp_ds_001";
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
 
+  // Unauthenticated cannot create or read
+  await assertFails(
+    unauthDb.collection("inspections").doc(inspId).set(validInspectionCreatePayload(inspId))
+  );
 
+  // Seller cannot spoof a buyer REQUESTED creation
+  await assertFails(
+    aliceDb.collection("inspections").doc(inspId).set(validInspectionCreatePayload(inspId))
+  );
 
+  // Cannot create directly as COMPLETED
+  await assertFails(
+    bobDb.collection("inspections").doc(inspId).set(
+      validInspectionCreatePayload(inspId, BOB_UID, ALICE_UID, { status: "COMPLETED" })
+    )
+  );
 
+  // Valid buyer creation succeeds
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(inspId).set(validInspectionCreatePayload(inspId))
+  );
 
+  // Unauthenticated and outsider (Carol) denied read, list, and update
+  await assertFails(unauthDb.collection("inspections").doc(inspId).get());
+  await assertFails(carolDb.collection("inspections").doc(inspId).get());
+  await assertFails(
+    carolDb.collection("inspections").where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertFails(
+    carolDb.collection("inspections").doc(inspId).update({
+      status: "ACCEPTED",
+      lastEditedByUid: CAROL_UID,
+      lastEditedByName: "Carol X.",
+      lastEditedByRole: "SELLER",
+      updatedAt: pastDate(1500),
+    })
+  );
 
+  // Buyer and seller can read & list scoped to participantIds
+  await assertSucceeds(bobDb.collection("inspections").doc(inspId).get());
+  await assertSucceeds(aliceDb.collection("inspections").doc(inspId).get());
+  await assertSucceeds(
+    bobDb.collection("inspections").where("participantIds", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("inspections").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+
+  // Buyer cannot accept their own proposal or decline as seller
+  await assertFails(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "ACCEPTED",
+      responseNote: "",
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      activityLog: [{ actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "ACCEPTED", summary: "Self accept", timestampLabel: "Now" }],
+      updatedAt: pastDate(1400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "DECLINED",
+      responseNote: "No",
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      activityLog: [{ actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "DECLINED", summary: "No", timestampLabel: "Now" }],
+      updatedAt: pastDate(1400),
+    })
+  );
+
+  // Cannot skip directly from REQUESTED to COMPLETED
+  await assertFails(
+    aliceDb.collection("inspections").doc(inspId).update({
+      status: "COMPLETED",
+      disclaimerAcknowledged: true,
+      finalizedByUid: ALICE_UID,
+      finalizedByName: "Alice M.",
+      finalizedByRole: "SELLER",
+      finalizedAt: pastDate(1300),
+      lastEditedByUid: ALICE_UID,
+      lastEditedByName: "Alice M.",
+      lastEditedByRole: "SELLER",
+      updatedAt: pastDate(1300),
+    })
+  );
+
+  // Seller counter-proposes a different time
+  await assertSucceeds(
+    aliceDb.collection("inspections").doc(inspId).update({
+      status: "COUNTER_PROPOSED",
+      proposedDateTimeLabel: "Sun, Dec 27 · 1:00 PM",
+      proposedLocation: "Bank Branch Parking Lot, Austin TX",
+      responseNote: "Saturday morning does not work.",
+      lastProposalByUid: ALICE_UID,
+      lastProposalByRole: "SELLER",
+      lastEditedByUid: ALICE_UID,
+      lastEditedByName: "Alice M.",
+      lastEditedByRole: "SELLER",
+      activityLog: [
+        { actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "REQUESTED", summary: "Requested Sat", timestampLabel: "9:45 AM" },
+        { actorUid: ALICE_UID, actorName: "Alice M.", actorRole: "SELLER", actionType: "COUNTER_PROPOSED", summary: "Proposed Sun", timestampLabel: "9:50 AM" },
+      ],
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Buyer accepts seller's counter-proposal
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "ACCEPTED",
+      responseNote: "Sunday at 1 PM works!",
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      activityLog: [
+        { actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "REQUESTED", summary: "Requested Sat", timestampLabel: "9:45 AM" },
+        { actorUid: ALICE_UID, actorName: "Alice M.", actorRole: "SELLER", actionType: "COUNTER_PROPOSED", summary: "Proposed Sun", timestampLabel: "9:50 AM" },
+        { actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "ACCEPTED", summary: "Accepted Sun", timestampLabel: "9:55 AM" },
+      ],
+      updatedAt: pastDate(1100),
+    })
+  );
+
+  // Link closingRoomId succeeds
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(inspId).update({
+      closingRoomId: "room_linked_01",
+      updatedAt: pastDate(1050),
+    })
+  );
+
+  // Reject > 3 photos
+  const fourPhotos = [0, 1, 2, 3].map((i) => ({
+    photoId: `ph_${i}`,
+    caption: `Photo ${i}`,
+    imageBase64: "AAAA",
+    addedByUid: BOB_UID,
+    addedByName: "Bob B.",
+  }));
+  await assertFails(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "REPORT_IN_PROGRESS",
+      inspectorName: "Sam Lee",
+      inspectorCredentials: "ASE Master Tech (unverified)",
+      checklistItems: defaultInspectionChecklist(),
+      photos: fourPhotos,
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      activityLog: [{ actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "DRAFT_SAVED", summary: "Draft", timestampLabel: "10:00 AM" }],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Either seller or buyer can save checklist draft with <= 3 valid photos
+  const updatedChecklist = defaultInspectionChecklist();
+  updatedChecklist[0].result = "PASS";
+  updatedChecklist[1].result = "NEEDS_ATTENTION";
+  updatedChecklist[1].notes = "Small windshield chip";
+  const twoPhotos = [0, 1].map((i) => ({
+    photoId: `ph_${i}`,
+    caption: `Check photo ${i}`,
+    imageBase64: "dGVzdA==",
+    addedByUid: ALICE_UID,
+    addedByName: "Alice M.",
+  }));
+  await assertSucceeds(
+    aliceDb.collection("inspections").doc(inspId).update({
+      status: "REPORT_IN_PROGRESS",
+      inspectorName: "Sam Lee",
+      inspectorCredentials: "Independent Shop",
+      checklistItems: updatedChecklist,
+      photos: twoPhotos,
+      lastEditedByUid: ALICE_UID,
+      lastEditedByName: "Alice M.",
+      lastEditedByRole: "SELLER",
+      activityLog: [
+        { actorUid: ALICE_UID, actorName: "Alice M.", actorRole: "SELLER", actionType: "DRAFT_SAVED", summary: "Seller saved draft", timestampLabel: "11:00 AM" },
+      ],
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Finalizing without disclaimerAcknowledged fails
+  await assertFails(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "COMPLETED",
+      inspectorName: "Sam Lee",
+      inspectorCredentials: "Independent Shop",
+      checklistItems: updatedChecklist,
+      photos: twoPhotos,
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      finalizedByUid: BOB_UID,
+      finalizedByName: "Bob B.",
+      finalizedByRole: "BUYER",
+      finalizedAt: pastDate(800),
+      disclaimerAcknowledged: false,
+      activityLog: [
+        { actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "COMPLETED", summary: "Finalized", timestampLabel: "11:05 AM" },
+      ],
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Explicit finalization succeeds with attribution and disclaimer acknowledgment
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(inspId).update({
+      status: "COMPLETED",
+      inspectorName: "Sam Lee",
+      inspectorCredentials: "Independent Shop",
+      checklistItems: updatedChecklist,
+      photos: twoPhotos,
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      finalizedByUid: BOB_UID,
+      finalizedByName: "Bob B.",
+      finalizedByRole: "BUYER",
+      finalizedAt: pastDate(700),
+      disclaimerAcknowledged: true,
+      activityLog: [
+        { actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "COMPLETED", summary: "Finalized", timestampLabel: "11:10 AM" },
+      ],
+      updatedAt: pastDate(700),
+    })
+  );
+
+  // Completed report is immutable and cannot be deleted
+  await assertFails(
+    aliceDb.collection("inspections").doc(inspId).update({
+      inspectorName: "Tampered Name",
+      updatedAt: pastDate(600),
+    })
+  );
+  await assertFails(bobDb.collection("inspections").doc(inspId).delete());
+});
+
+test("DriveSure Inspection: buyer cancel and seller decline transitions", async () => {
+  const cancelId = "insp_ds_cancel";
+  const declineId = "insp_ds_decline";
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(cancelId).set(validInspectionCreatePayload(cancelId))
+  );
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(cancelId).update({
+      status: "CANCELLED",
+      responseNote: "Found another vehicle.",
+      lastEditedByUid: BOB_UID,
+      lastEditedByName: "Bob B.",
+      lastEditedByRole: "BUYER",
+      activityLog: [{ actorUid: BOB_UID, actorName: "Bob B.", actorRole: "BUYER", actionType: "CANCELLED", summary: "Cancelled", timestampLabel: "10:00 AM" }],
+      updatedAt: pastDate(500),
+    })
+  );
+  // Cannot reopen a cancelled inspection
+  await assertFails(
+    aliceDb.collection("inspections").doc(cancelId).update({
+      status: "ACCEPTED",
+      lastEditedByUid: ALICE_UID,
+      lastEditedByName: "Alice M.",
+      lastEditedByRole: "SELLER",
+      activityLog: [{ actorUid: ALICE_UID, actorName: "Alice M.", actorRole: "SELLER", actionType: "ACCEPTED", summary: "Reopen", timestampLabel: "10:05 AM" }],
+      updatedAt: pastDate(400),
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("inspections").doc(declineId).set(validInspectionCreatePayload(declineId))
+  );
+  await assertSucceeds(
+    aliceDb.collection("inspections").doc(declineId).update({
+      status: "DECLINED",
+      responseNote: "Sale pending.",
+      lastEditedByUid: ALICE_UID,
+      lastEditedByName: "Alice M.",
+      lastEditedByRole: "SELLER",
+      activityLog: [{ actorUid: ALICE_UID, actorName: "Alice M.", actorRole: "SELLER", actionType: "DECLINED", summary: "Declined", timestampLabel: "10:00 AM" }],
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("True-Cost Compare assumptions persist on owner profile and reject invalid or cross-user writes", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const ts = pastDate(5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Mercer",
+      email: "alice@example.com",
+      city: "San Francisco, CA",
+      bio: "Commuter",
+      preferredRadiusMiles: 25,
+      notifyMessages: true,
+      notifySavedSearches: true,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const validAssumptions = {
+    downPaymentUsd: 3000,
+    loanTermMonths: 60,
+    aprPercent: 6.5,
+    annualMiles: 12000,
+    fuelPricePerGallon: 3.75,
+    electricityPricePerKwh: 0.18,
+    monthlyInsuranceUsd: 145,
+    monthlyMaintenanceUsd: 55,
+    registrationStateCode: "TX",
+    registrationCountyName: "Travis County",
+    registrationCityName: "Austin",
+    savedAt: pastDate(1000),
+  };
+
+  // Owner can save valid assumptions
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: validAssumptions,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Unauthenticated and other users cannot read or overwrite Alice's saved assumptions
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: validAssumptions,
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Invalid state code rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: { ...validAssumptions, registrationStateCode: "ZZ", savedAt: pastDate(700) },
+      updatedAt: pastDate(700),
+    })
+  );
+
+  // Out-of-range loan term rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: { ...validAssumptions, loanTermMonths: 120, savedAt: pastDate(600) },
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Ghost field inside trueCostAssumptions rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: { ...validAssumptions, isPremium: true, savedAt: pastDate(500) },
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Future savedAt timestamp rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: { ...validAssumptions, savedAt: new Date(Date.now() + 60000) },
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Owner can reset (clear to null)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      trueCostAssumptions: null,
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+test("Listing Performance views and saves enforce seller-only reads, owner exclusion, unique daily keys, and minimal non-PII payloads", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const listingId = "car_perf_1";
+  const soldListingId = "car_perf_sold";
+  const dayKey = "2026-12-22";
+  const epochDay = 20809;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(listingId).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(soldListingId).set(validListingPayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(soldListingId).update({
+      status: "sold",
+      updatedAt: pastDate(4000),
+    })
+  );
+
+  const bobViewId = `${listingId}_${dayKey}_${BOB_UID}`;
+  const validViewPayload = {
+    listingId,
+    sellerId: ALICE_UID,
+    dayKey,
+    epochDay,
+    createdAt: ts,
+  };
+
+  // Unauthenticated cannot create or read views
+  await assertFails(unauthDb.collection("listingViews").doc(bobViewId).set(validViewPayload));
+  await assertFails(unauthDb.collection("listingViews").where("sellerId", "==", ALICE_UID).get());
+
+  // Listing owner (Alice) is excluded from recording a self-view
+  await assertFails(
+    aliceDb.collection("listingViews").doc(`${listingId}_${dayKey}_${ALICE_UID}`).set(validViewPayload)
+  );
+
+  // Sold listings cannot receive new performance views
+  await assertFails(
+    bobDb.collection("listingViews").doc(`${soldListingId}_${dayKey}_${BOB_UID}`).set({
+      ...validViewPayload,
+      listingId: soldListingId,
+    })
+  );
+
+  // Reject viewer PII or precise location fields on view tracking
+  await assertFails(
+    bobDb.collection("listingViews").doc(bobViewId).set({
+      ...validViewPayload,
+      latitude: 37.7749,
+      longitude: -122.4194,
+    })
+  );
+  await assertFails(
+    bobDb.collection("listingViews").doc(bobViewId).set({
+      ...validViewPayload,
+      viewerEmail: "bob@example.com",
+    })
+  );
+
+  // Reject spoofed sellerId or mismatched docId
+  await assertFails(
+    bobDb.collection("listingViews").doc(bobViewId).set({
+      ...validViewPayload,
+      sellerId: CAROL_UID,
+    })
+  );
+  await assertFails(
+    bobDb.collection("listingViews").doc(`${listingId}_${dayKey}_${CAROL_UID}`).set(validViewPayload)
+  );
+
+  // Buyer checks own daily key existence cleanly before creating, then records unique daily view
+  await assertSucceeds(bobDb.collection("listingViews").doc(bobViewId).get());
+  await assertSucceeds(bobDb.collection("listingViews").doc(bobViewId).set(validViewPayload));
+
+  // Duplicate same-day create or update or delete is rejected
+  await assertFails(bobDb.collection("listingViews").doc(bobViewId).set(validViewPayload));
+  await assertFails(bobDb.collection("listingViews").doc(bobViewId).update({ epochDay: epochDay + 1 }));
+  await assertFails(bobDb.collection("listingViews").doc(bobViewId).delete());
+
+  // Unrelated users (Carol or Bob) cannot list Alice's views or read another user's view doc
+  await assertFails(carolDb.collection("listingViews").get());
+  await assertFails(carolDb.collection("listingViews").where("sellerId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("listingViews").where("sellerId", "==", ALICE_UID).get());
+  await assertFails(carolDb.collection("listingViews").doc(bobViewId).get());
+
+  // Seller Alice reads & lists her own views
+  await assertSucceeds(aliceDb.collection("listingViews").doc(bobViewId).get());
+  const aliceViewsSnap = await assertSucceeds(
+    aliceDb.collection("listingViews").where("sellerId", "==", ALICE_UID).get()
+  );
+  if (aliceViewsSnap.size !== 1) {
+    throw new Error(`Expected 1 view for Alice, got ${aliceViewsSnap.size}`);
+  }
+
+  // Listing Saves: Buyer creates save, seller reads save, outsider denied, owner self-save denied
+  const bobSaveId = `${listingId}_${BOB_UID}`;
+  const validSavePayload = {
+    listingId,
+    sellerId: ALICE_UID,
+    dayKey,
+    epochDay,
+    createdAt: ts,
+  };
+
+  // Owner cannot save own listing into seller metrics
+  await assertFails(
+    aliceDb.collection("listingSaves").doc(`${listingId}_${ALICE_UID}`).set(validSavePayload)
+  );
+
+  // Carol cannot spoof Bob's saveId or inject extra PII/location
+  await assertFails(
+    carolDb.collection("listingSaves").doc(bobSaveId).set(validSavePayload)
+  );
+  await assertFails(
+    bobDb.collection("listingSaves").doc(bobSaveId).set({
+      ...validSavePayload,
+      buyerName: "Bob",
+    })
+  );
+
+  // Buyer Bob saves listing -> Seller Alice can list/get
+  await assertSucceeds(bobDb.collection("listingSaves").doc(bobSaveId).set(validSavePayload));
+  await assertFails(carolDb.collection("listingSaves").doc(bobSaveId).get());
+  await assertFails(carolDb.collection("listingSaves").where("sellerId", "==", ALICE_UID).get());
+  await assertFails(bobDb.collection("listingSaves").where("sellerId", "==", ALICE_UID).get());
+
+  const aliceSavesSnap = await assertSucceeds(
+    aliceDb.collection("listingSaves").where("sellerId", "==", ALICE_UID).get()
+  );
+  if (aliceSavesSnap.size !== 1) {
+    throw new Error(`Expected 1 save for Alice, got ${aliceSavesSnap.size}`);
+  }
+
+  // Updates forbidden; Carol cannot delete Bob's save; Bob can delete his own save on unfavorite
+  await assertFails(bobDb.collection("listingSaves").doc(bobSaveId).update({ epochDay: epochDay + 1 }));
+  await assertFails(carolDb.collection("listingSaves").doc(bobSaveId).delete());
+  await assertSucceeds(bobDb.collection("listingSaves").doc(bobSaveId).delete());
+  // Deleting non-existent own save ID cleanly succeeds (for pre-feature favorite cleanup batches)
+  await assertSucceeds(bobDb.collection("listingSaves").doc(`legacy_car_${BOB_UID}`).delete());
+});

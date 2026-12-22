@@ -86,6 +86,8 @@ import com.example.ui.components.GigLeaseHubCard
 import com.example.ui.components.GigLeasePickupPaymentScreen
 import com.example.ui.components.GigLeaseStatusAlertBanner
 import com.example.ui.components.GigLeaseTrackingDashboardScreen
+import com.example.ui.components.ListingPerformanceDashboardDialog
+import com.example.ui.components.ListingPerformanceSummaryCard
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.ProfileHubHelpers
 import com.example.ui.components.ProfileReceivedMessageCard
@@ -203,6 +205,9 @@ fun ProfileScreen(
     var activeOutStatePrepForSheet by remember { mutableStateOf<OutStateImportPrep?>(null) }
     var activeProfileWizardRoomId by remember { mutableStateOf<String?>(null) }
     var profileWizardInitialStep by remember { mutableStateOf(0) }
+    val listingPerformanceDashboardState by viewModel.listingPerformanceDashboardState.collectAsStateWithLifecycle()
+    val performanceTimeRange by viewModel.performanceTimeRange.collectAsStateWithLifecycle()
+    var showPerformanceDashboard by remember { mutableStateOf(false) }
     val activeMyListings = remember(myListings) { myListings.filter { it.status == "active" } }
     val soldMyListings = remember(myListings) { myListings.filter { it.status != "active" } }
     val displayedListings = if (showActiveOnlyListings) activeMyListings else myListings
@@ -478,6 +483,15 @@ fun ProfileScreen(
                         onDeletePrep = { prep ->
                             viewModel.deleteOutStateImportPrep(prep.id)
                         }
+                    )
+                }
+                item(key = "seller_listing_performance_summary") {
+                    ListingPerformanceSummaryCard(
+                        dashboardState = listingPerformanceDashboardState,
+                        selectedRange = performanceTimeRange,
+                        onOpenDashboard = { showPerformanceDashboard = true },
+                        onRetry = { viewModel.retryListingPerformance() },
+                        onCreateListing = onCreateListing
                     )
                 }
                 item {
@@ -942,6 +956,8 @@ fun ProfileScreen(
     if (editingListing != null) {
         EditActiveListingDialog(
             listing = editingListing,
+            allActiveListings = allMarketplaceCars,
+            searchRadiusMiles = locationFilter.radiusMiles,
             onDismiss = { listingToEdit = null },
             onSave = { price, mileage, condition, description, onComplete ->
                 viewModel.updateActiveListing(
@@ -1066,6 +1082,17 @@ fun ProfileScreen(
         val profileStateCode = remember(city) {
             JurisdictionRegistrationEngine.defaultDraftForListing(CarListing(city = city)).stateCode
         }
+        val inspections by viewModel.inspections.collectAsStateWithLifecycle()
+        val inspectionBusy by viewModel.inspectionActionBusy.collectAsStateWithLifecycle()
+        var showProfileInspectionSheet by remember { mutableStateOf(false) }
+        val roomInspection = remember(inspections, selectedRoom?.effectiveRoomId(), selectedRoom?.listingId) {
+            selectedRoom?.let { r ->
+                inspections.firstOrNull { insp ->
+                    (r.effectiveRoomId().isNotBlank() && insp.closingRoomId == r.effectiveRoomId()) ||
+                        (!r.listingId.isNullOrBlank() && insp.listingId == r.listingId)
+                }
+            }
+        }
         TitleClosingWizardSheet(
             initialOriginState = selectedRoom?.originStateCode ?: profileStateCode,
             initialDestinationState = selectedRoom?.destinationStateCode ?: if (profileStateCode == "KY") "CA" else "KY",
@@ -1084,8 +1111,32 @@ fun ProfileScreen(
                     }
                 }
             },
+            driveSureInspection = roomInspection,
+            onOpenDriveSureInspection = { showProfileInspectionSheet = true },
             onDismiss = { activeProfileWizardRoomId = null }
         )
+        if (showProfileInspectionSheet && roomInspection != null) {
+            com.example.ui.components.DriveSureInspectionSheet(
+                listing = roomInspection.listingId.let { viewModel.findListingById(it) },
+                vehicleTitle = roomInspection.vehicleTitle,
+                currentUserId = viewModel.currentUserId,
+                currentUserName = displayName.ifBlank { "User" },
+                inspection = roomInspection,
+                isBusy = inspectionBusy,
+                onDismiss = { showProfileInspectionSheet = false },
+                onSubmitRequest = { _, _, _ -> },
+                onAccept = { insp, note -> viewModel.acceptDriveSureInspection(insp, note) },
+                onCounterProposal = { insp, dt, loc, note -> viewModel.counterDriveSureInspection(insp, dt, loc, note) },
+                onDecline = { insp, reason -> viewModel.declineDriveSureInspection(insp, reason) },
+                onCancel = { insp, reason -> viewModel.cancelDriveSureInspection(insp, reason) },
+                onSaveDraft = { insp, name, creds, items, photos ->
+                    viewModel.saveDriveSureChecklistDraft(insp, name, creds, items, photos)
+                },
+                onFinalize = { insp, name, creds, items, photos, ack ->
+                    viewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+                }
+            )
+        }
     }
 
     if (showGigLeaseDashboard) {
@@ -1217,6 +1268,23 @@ fun ProfileScreen(
                 onDismiss = { activePickupAppId = null }
             )
         }
+    }
+
+    if (showPerformanceDashboard) {
+        ListingPerformanceDashboardDialog(
+            dashboardState = listingPerformanceDashboardState,
+            selectedRange = performanceTimeRange,
+            onSelectRange = { viewModel.selectPerformanceTimeRange(it) },
+            onRetry = { viewModel.retryListingPerformance() },
+            onEditListing = { target ->
+                showPerformanceDashboard = false
+                listingToEdit = target
+            },
+            onOpenListing = onOpenListing,
+            onOpenInbox = onOpenMessages,
+            onCreateListing = onCreateListing,
+            onDismiss = { showPerformanceDashboard = false }
+        )
     }
 }
 

@@ -6,8 +6,10 @@ import com.example.data.model.CarListing
 import com.example.data.model.FavoriteListing
 import com.example.data.model.FirestorePage
 import com.example.data.model.HistoryEntry
+import com.example.data.model.JurisdictionRegistrationEngine
 import com.example.data.model.RecentSearch
 import com.example.data.model.SavedSearch
+import com.example.data.model.TrueCostAssumptions
 import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -141,6 +143,95 @@ class ProfileRepository(
                 mapOf(
                     "notifyMessages" to notifyMessages,
                     "notifySavedSearches" to notifySavedSearches,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeTrueCostAssumptions(userId: String): Flow<TrueCostAssumptions?> = flow {
+        val path = "users/$userId"
+        emitAll(
+            db.collection("users").document(userId)
+                .snapshots()
+                .map { snapshot ->
+                    if (!snapshot.exists()) {
+                        null
+                    } else {
+                        val profile = snapshot.toObject(
+                            UserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                        profile?.trueCostAssumptions?.toAssumptions()
+                    }
+                }
+                .catch { error ->
+                    handleFlowError(error, OperationType.GET, path, userId)
+                }
+        )
+    }
+
+    suspend fun saveTrueCostAssumptions(
+        userId: String,
+        assumptions: TrueCostAssumptions
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user True-Cost preferences update." }
+            val stateCode = assumptions.registrationLocation.stateCode.trim().uppercase()
+            if (stateCode.isNotEmpty()) {
+                val supported = JurisdictionRegistrationEngine.SUPPORTED_STATES.any {
+                    it.stateCode.equals(stateCode, ignoreCase = true)
+                }
+                require(supported) { "Unsupported registration state: $stateCode" }
+            }
+            val countyName = assumptions.registrationLocation.countyName.trim()
+            val cityName = assumptions.registrationLocation.cityName.trim()
+            require(countyName.length <= 80) { "County name must be 80 characters or fewer." }
+            require(cityName.length <= 80) { "City name must be 80 characters or fewer." }
+
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.failure(
+                    IllegalStateException("Your profile is not ready yet. Please retry in a moment.")
+                )
+            }
+            docRef.update(
+                mapOf(
+                    "trueCostAssumptions" to assumptions.toFirestoreMap(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetTrueCostAssumptions(userId: String): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Refusing cross-user True-Cost preferences reset." }
+            val docRef = db.collection("users").document(uid)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.success(Unit)
+            }
+            docRef.update(
+                mapOf(
+                    "trueCostAssumptions" to FieldValue.delete(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -329,9 +420,13 @@ class ProfileRepository(
             require(listing.id.isNotBlank()) { "Listing ID cannot be blank." }
             val docRef = db.collection("users").document(userId)
                 .collection("favorites").document(listing.id)
+            val saveDocId = com.example.data.model.ListingPerformanceEngine.saveDocumentId(listing.id, userId)
+            val saveRef = db.collection("listingSaves").document(saveDocId)
 
+            val batch = db.batch()
             if (isCurrentlyFavorite) {
-                docRef.delete().await()
+                batch.delete(docRef)
+                batch.delete(saveRef)
             } else {
                 // Omit photoBase64 to avoid duplicating up to 200KB base64 blobs across favorite docs
                 val payload = mapOf(
@@ -349,8 +444,20 @@ class ProfileRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.set(payload).await()
+                batch.set(docRef, payload)
+                if (com.example.data.model.ListingPerformanceEngine.shouldTrackSave(listing, userId)) {
+                    val nowMs = System.currentTimeMillis()
+                    val savePayload = mapOf(
+                        "listingId" to listing.id,
+                        "sellerId" to listing.sellerId,
+                        "dayKey" to com.example.data.model.ListingPerformanceEngine.dayKeyFromEpochMs(nowMs),
+                        "epochDay" to com.example.data.model.ListingPerformanceEngine.epochDayFromEpochMs(nowMs),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(saveRef, savePayload)
+                }
             }
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -365,10 +472,15 @@ class ProfileRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Refusing cross-user favorite delete." }
-            db.collection("users").document(userId)
+            val favRef = db.collection("users").document(userId)
                 .collection("favorites").document(listingId)
-                .delete()
-                .await()
+            val saveRef = db.collection("listingSaves").document(
+                com.example.data.model.ListingPerformanceEngine.saveDocumentId(listingId, userId)
+            )
+            val batch = db.batch()
+            batch.delete(favRef)
+            batch.delete(saveRef)
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -15,13 +16,18 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.AchExceptionDecision
 import com.example.data.model.AchExceptionItem
 import com.example.data.model.AchExceptionStatus
 import com.example.data.model.BillItemVisualStatus
 import com.example.data.model.BillingPaymentChannel
+import com.example.data.model.BillingReminderConfig
 import com.example.data.model.FlexiblePaymentSubmission
 import com.example.data.model.GigLeaseApplication
+import com.example.data.model.GigLeaseApplicationStatus
 import com.example.data.model.GigLeaseBillingEngine
 import com.example.data.model.GigLeasePaymentLog
 import com.example.data.model.GigLeasePickupPaymentEngine
@@ -29,9 +35,13 @@ import com.example.data.model.GigLeasePlanType
 import com.example.data.model.PaperMailPreferences
 import com.example.data.model.PaperMailScope
 import com.example.data.model.PaperMailStatus
+import com.example.data.notification.GigLeaseBillingReminderScheduler
 import com.example.ui.components.BillItemStatusChip
+import com.example.ui.components.BillingRemindersCard
 import com.example.ui.components.GigLeasePickupPaymentScreen
 import com.example.ui.components.GigLeaseStatementPdfExporter
+import com.example.ui.components.HomeGigLeaseShortcutCard
+import com.example.ui.components.PickupPaymentTab
 import com.example.ui.theme.DriveLocalTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -254,35 +264,35 @@ class GigLeaseFlexibleBillingTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_bill_summary_card"))
         composeRule.onNodeWithTag("gig_bill_current_due_value").assertIsDisplayed()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_toggle_log_form_button"))
         composeRule.onNodeWithTag("gig_payment_toggle_log_form_button").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_amount_input"))
         composeRule.onNodeWithTag("gig_payment_amount_input").performTextClearance()
         composeRule.onNodeWithTag("gig_payment_amount_input").performTextInput("120")
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_bank_label_input"))
         composeRule.onNodeWithTag("gig_payment_bank_label_input").performTextInput("Chase Checking")
         composeRule.onNodeWithTag("gig_payment_bank_last4_input").performTextInput("482199")
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_insufficient_funds_switch"))
         composeRule.onNodeWithTag("gig_payment_insufficient_funds_switch").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_rollover_preview_text"))
         composeRule.onNodeWithTag("gig_payment_rollover_preview_text").assertIsDisplayed()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_payment_submit_log_button"))
         composeRule.onNodeWithTag("gig_payment_submit_log_button").performClick()
         composeRule.waitForIdle()
@@ -332,17 +342,17 @@ class GigLeaseFlexibleBillingTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_ach_item_ach_1"))
         composeRule.onNodeWithTag("gig_ach_item_ach_1").performClick()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_ach_decision_pay_chip"))
         composeRule.onNodeWithTag("gig_ach_decision_pay_chip").performClick()
         composeRule.waitForIdle()
 
         // Try saving without accepting overdraft fees -> shows error
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_ach_save_decision_button"))
         composeRule.onNodeWithTag("gig_ach_save_decision_button").performClick()
         composeRule.waitForIdle()
@@ -350,10 +360,10 @@ class GigLeaseFlexibleBillingTest {
         assertTrue(savedDecisions.isEmpty())
 
         // Accept overdraft fees and save -> clears rolled shortfall
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_ach_overdraft_row"))
         composeRule.onNodeWithTag("gig_ach_overdraft_row").performClick()
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_payments_list")
             .performScrollToNode(hasTestTag("gig_ach_save_decision_button"))
         composeRule.onNodeWithTag("gig_ach_save_decision_button").performClick()
         composeRule.waitForIdle()
@@ -389,17 +399,19 @@ class GigLeaseFlexibleBillingTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_pickup_tab_STATEMENTS_MAIL").performClick()
+        composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_paper_mail_switch"))
         composeRule.onNodeWithTag("gig_paper_mail_switch").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_paper_recipient_input"))
         composeRule.onNodeWithTag("gig_paper_recipient_input").performTextReplacement("Jordan Driver")
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_paper_request_button"))
         composeRule.onNodeWithTag("gig_paper_request_button").performClick()
         composeRule.waitForIdle()
@@ -411,7 +423,7 @@ class GigLeaseFlexibleBillingTest {
         assertEquals("742 Evergreen Ter", saved.street)
 
         // Open PDF preview dialog
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_paper_preview_pdf_button"))
         composeRule.onNodeWithTag("gig_paper_preview_pdf_button").performClick()
         composeRule.waitForIdle()
@@ -812,13 +824,15 @@ class GigLeaseFlexibleBillingTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_pickup_tab_STATEMENTS_MAIL").performClick()
+        composeRule.waitForIdle()
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_monthly_statement_card"))
         composeRule.onNodeWithTag("gig_monthly_statement_card").assertIsDisplayed()
 
         // Switch to All Months period chip
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_monthly_period_chip_ALL"))
         composeRule.onNodeWithTag("gig_monthly_period_chip_ALL").performClick()
         composeRule.waitForIdle()
@@ -826,7 +840,7 @@ class GigLeaseFlexibleBillingTest {
             .assertTextEquals("Full Statement History")
 
         // Open Preview PDF dialog
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
             .performScrollToNode(hasTestTag("gig_monthly_statement_preview_button"))
         composeRule.onNodeWithTag("gig_monthly_statement_preview_button").performClick()
         composeRule.waitForIdle()
@@ -839,6 +853,268 @@ class GigLeaseFlexibleBillingTest {
         composeRule.onNodeWithTag("gig_statement_pdf_save_button").assertIsDisplayed()
         composeRule.onNodeWithTag("gig_statement_pdf_close_button").performClick()
         composeRule.waitForIdle()
+    }
+
+    @Test
+    fun `reminder engine computes ACH cutoff and due date payloads and scheduler persists config`() {
+        val app = GigLeaseApplication(
+            applicationId = "rem_unit_1",
+            vehicleTitle = "2024 Kia Niro",
+            planType = GigLeasePlanType.OWNERSHIP_WEEKLY.key,
+            carriedForwardShortfallUsd = 140L,
+            achExceptionItems = listOf(
+                AchExceptionItem(
+                    itemId = "ach_r1",
+                    institutionLabel = "Chase Checking",
+                    accountLast4 = "4821",
+                    amountUsd = 140L,
+                    status = AchExceptionStatus.FLAGGED.key
+                )
+            )
+        )
+
+        val now = 1_766_000_000_000L
+        val nextCutoff = GigLeaseBillingEngine.nextAchCutoffReminderMillis(nowMillis = now, hourOfDay = 12, minute = 0)
+        val nextDue = GigLeaseBillingEngine.nextDueDateReminderMillis(app, nowMillis = now)
+        assertTrue(nextCutoff > now)
+        assertTrue(nextDue > now)
+
+        val (achTitle, achBody) = GigLeaseBillingEngine.buildAchCutoffReminderPayload(app)
+        assertTrue(achTitle.contains("ACH Cutoff Action Needed (1)"))
+        assertTrue(achBody.contains("Chase Checking ..4821"))
+
+        val (dueTitle, dueBody) = GigLeaseBillingEngine.buildDueDateReminderPayload(app)
+        assertTrue(dueTitle.contains("Payment Due Reminder"))
+        assertTrue(dueBody.contains("\$140 carried shortfall"))
+
+        assertEquals(PaperMailStatus.QUEUED, PaperMailStatus.NOT_REQUESTED.nextSimulatedStatus())
+        assertEquals(PaperMailStatus.MAILED, PaperMailStatus.QUEUED.nextSimulatedStatus())
+        assertEquals(PaperMailStatus.DELIVERED, PaperMailStatus.MAILED.nextSimulatedStatus())
+
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val updatedCfg = BillingReminderConfig(
+            dailyAchCutoffEnabled = false,
+            dueDateReminderEnabled = true,
+            cutoffReminderHour = 11,
+            cutoffReminderMinute = 30
+        )
+        GigLeaseBillingReminderScheduler.saveConfig(context, app, updatedCfg)
+        val loaded = GigLeaseBillingReminderScheduler.loadConfig(context, app.effectiveId())
+        assertEquals(false, loaded.dailyAchCutoffEnabled)
+        assertEquals(true, loaded.dueDateReminderEnabled)
+        assertEquals(11, loaded.cutoffReminderHour)
+        assertEquals(30, loaded.cutoffReminderMinute)
+    }
+
+    @Test
+    fun `billing reminders card toggles alerts and triggers test reminder preview`() {
+        val app = GigLeaseApplication(
+            applicationId = "rem_ui_1",
+            vehicleTitle = "2023 Toyota Corolla",
+            carriedForwardShortfallUsd = 95L
+        )
+        composeRule.setContent {
+            DriveLocalTheme {
+                BillingRemindersCard(application = app)
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("gig_billing_reminders_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_reminder_ach_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_reminder_feedback_text").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("gig_reminder_send_test_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_reminder_feedback_text").assertIsDisplayed()
+    }
+
+    @Test
+    fun `usps timeline simulation advances delivery milestones through queued, mailed, delivered, and reset`() {
+        var currentApp by mutableStateOf(
+            GigLeaseApplication(
+                applicationId = "ui_usps_sim_1",
+                vehicleTitle = "2024 Toyota Prius",
+                paperMailRecipient = "Jordan Driver",
+                streetAddress = "742 Evergreen Ter",
+                city = "Louisville",
+                stateCode = "KY",
+                zipCode = "40202",
+                paperMailStatus = PaperMailStatus.NOT_REQUESTED.key
+            )
+        )
+
+        composeRule.setContent {
+            DriveLocalTheme {
+                GigLeasePickupPaymentScreen(
+                    application = currentApp,
+                    onSavePickupProgress = { _, _, _ -> },
+                    onLogPayment = { _, _, _ -> },
+                    onRemovePayment = {},
+                    onDismiss = {},
+                    initialTab = PickupPaymentTab.STATEMENTS_MAIL,
+                    onSavePaperMail = { prefs, _ ->
+                        currentApp = currentApp.copy(
+                            paperMailEnabled = prefs.paperMailEnabled,
+                            paperMailStatus = prefs.status.key,
+                            paperMailTrackingRef = prefs.trackingRef,
+                            paperMailUpdatedIso = prefs.updatedIso
+                        )
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_simulate_next_button"))
+        composeRule.onNodeWithTag("gig_paper_timeline").assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Not Requested")
+
+        // Step 1: Not Requested -> Queued for Print & Mail
+        composeRule.onNodeWithTag("gig_paper_simulate_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Queued for Print & Mail")
+
+        // Step 2: Queued -> Mailed via USPS
+        composeRule.onNodeWithTag("gig_paper_simulate_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Mailed via USPS")
+
+        // Step 3: Mailed -> Delivered
+        composeRule.onNodeWithTag("gig_paper_simulate_next_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Delivered")
+
+        // Reset back to Not Requested
+        composeRule.onNodeWithTag("gig_paper_simulate_reset_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Not Requested")
+
+        // Verify simulated badge is clearly shown
+        composeRule.onNodeWithTag("gig_paper_simulation_badge").assertIsDisplayed()
+
+        // Switch document scope to Legal Notices
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_scope_chip_LEGAL"))
+        composeRule.onNodeWithTag("gig_paper_scope_chip_LEGAL").performClick()
+        composeRule.waitForIdle()
+
+        // Tap milestone step directly to jump to Mailed via USPS and auto-expand its details
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_step_MAILED"))
+        composeRule.onNodeWithTag("gig_paper_step_MAILED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_status_text", useUnmergedTree = true)
+            .assertTextEquals("Mailed via USPS")
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_event_MAILED"))
+        composeRule.onNodeWithTag("gig_paper_event_MAILED").assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_event_postmark_MAILED", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_event_facility_note_MAILED", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tap another step card directly (QUEUED) to expand it and collapse MAILED
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performTouchInput { swipeUp(startY = bottom * 0.75f, endY = bottom * 0.35f) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_event_QUEUED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_event_details_QUEUED", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_event_postmark_QUEUED", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_event_facility_note_QUEUED", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_paper_event_details_MAILED", useUnmergedTree = true).assertDoesNotExist()
+
+        // Tap QUEUED again to collapse
+        composeRule.onNodeWithTag("gig_paper_event_QUEUED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_event_details_QUEUED", useUnmergedTree = true).assertDoesNotExist()
+
+        // Toggle scan history feed off and back on
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_scan_history_toggle"))
+        composeRule.onNodeWithTag("gig_paper_scan_history_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_paper_scan_history").assertDoesNotExist()
+        composeRule.onNodeWithTag("gig_paper_scan_history_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_pickup_statements_list")
+            .performScrollToNode(hasTestTag("gig_paper_scan_history"))
+        composeRule.onNodeWithTag("gig_paper_scan_history").assertIsDisplayed()
+    }
+
+    @Test
+    fun `usps timeline event builder adapts ETA and descriptions to scope and city`() {
+        val legalPrefs = PaperMailPreferences(
+            paperMailEnabled = true,
+            scope = PaperMailScope.LEGAL,
+            recipient = "Jordan Driver",
+            street = "100 Main St",
+            unit = "",
+            city = "Austin",
+            stateCode = "TX",
+            zipCode = "78701",
+            status = PaperMailStatus.MAILED,
+            trackingRef = "USPS-TX99",
+            updatedIso = "2026-12-22"
+        )
+        val events = GigLeaseBillingEngine.buildUspsTimelineEvents(legalPrefs)
+        assertEquals(4, events.size)
+        assertTrue(events[1].detail.contains("Legal Notices"))
+        assertTrue(events[2].isCurrent)
+        assertTrue(events[2].detail.contains("Austin, TX"))
+        assertTrue(events[2].postmarkTimestamp.contains("Postmarked"))
+        assertTrue(events[2].sortingFacilityNote.contains("78701"))
+        assertTrue(events[2].processingCode.contains("TX"))
+        assertTrue(events[1].sortingFacilityNote.contains("IMb") || events[1].sortingFacilityNote.contains("Intelligent Mail Barcode"))
+        assertTrue(GigLeaseBillingEngine.estimatedUspsDeliveryLabel(legalPrefs).contains("Austin, TX"))
+    }
+
+    @Test
+    fun `home shortcut card opens directly into Payments & ACH and Statements & Mail tabs`() {
+        val openedTabs = mutableListOf<PickupPaymentTab>()
+        val approvedApp = GigLeaseApplication(
+            applicationId = "home_shortcut_1",
+            status = GigLeaseApplicationStatus.APPROVED.key,
+            vehicleTitle = "2024 Honda Accord Hybrid",
+            carriedForwardShortfallUsd = 120L,
+            paperMailStatus = PaperMailStatus.MAILED.key,
+            paperMailTrackingRef = "USPS-1234ABCD"
+        )
+
+        composeRule.setContent {
+            DriveLocalTheme {
+                HomeGigLeaseShortcutCard(
+                    applications = listOf(approvedApp),
+                    onOpenPickupPayments = { _, tab -> openedTabs += tab },
+                    onOpenTracker = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("home_gig_lease_shortcut_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_gig_lease_open_pdf_button").assertTextContains("Mail · Mailed")
+        composeRule.onNodeWithTag("home_gig_lease_open_pickup_button").assertTextContains("Pickup 0/5")
+        composeRule.onNodeWithTag("home_gig_lease_header_shortcut").performClick()
+        composeRule.onNodeWithTag("home_gig_lease_open_payments_button").performClick()
+        composeRule.onNodeWithTag("home_gig_lease_open_pdf_button").performClick()
+        composeRule.onNodeWithTag("home_gig_lease_open_pickup_button").performClick()
+
+        assertEquals(
+            listOf(
+                PickupPaymentTab.PAYMENTS,
+                PickupPaymentTab.PAYMENTS,
+                PickupPaymentTab.STATEMENTS_MAIL,
+                PickupPaymentTab.PICKUP_PLAN
+            ),
+            openedTabs
+        )
     }
 
     // endregion

@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,9 +9,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,11 +28,11 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -42,22 +47,31 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.CarListing
 import com.example.data.model.Conversation
 import com.example.data.model.FavoriteListing
+import com.example.data.model.ListingCoachEngine
+import com.example.data.model.ListingCoachFieldTarget
 import com.example.data.model.MarketplaceConstants
 import com.example.data.model.SavedSearch
+import com.example.data.model.toCoachInput
+import kotlinx.coroutines.launch
 
 object ProfileHubHelpers {
     /**
@@ -500,11 +514,14 @@ fun ProfileSavedSearchRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EditActiveListingDialog(
     listing: CarListing,
     onDismiss: () -> Unit,
-    onSave: (price: Long, mileage: Long, condition: String, description: String, onComplete: (Boolean) -> Unit) -> Unit
+    onSave: (price: Long, mileage: Long, condition: String, description: String, onComplete: (Boolean) -> Unit) -> Unit,
+    allActiveListings: List<CarListing> = emptyList(),
+    searchRadiusMiles: Int = ListingCoachEngine.DEFAULT_COMPARISON_RADIUS_MILES
 ) {
     var priceText by remember(listing.id) { mutableStateOf(listing.price.toString()) }
     var mileageText by remember(listing.id) { mutableStateOf(listing.mileage.toString()) }
@@ -512,127 +529,236 @@ fun EditActiveListingDialog(
     var description by remember(listing.id) { mutableStateOf(listing.description) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
+    var showBuyerPreview by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    val coroutineScope = rememberCoroutineScope()
+    val priceMileageBringIntoView = remember { BringIntoViewRequester() }
+    val descriptionBringIntoView = remember { BringIntoViewRequester() }
+    val priceFocus = remember { FocusRequester() }
+    val mileageFocus = remember { FocusRequester() }
+    val descriptionFocus = remember { FocusRequester() }
+
+    val coachInput = remember(listing, priceText, mileageText, condition, description) {
+        listing.toCoachInput().copy(
+            price = priceText.toLongOrNull(),
+            mileage = mileageText.toLongOrNull(),
+            condition = condition,
+            description = description
+        )
+    }
+    val coachAssessment = remember(coachInput) {
+        ListingCoachEngine.evaluate(coachInput)
+    }
+    val localPriceComparison = remember(allActiveListings, listing, priceText, searchRadiusMiles) {
+        ListingCoachEngine.computeLocalPriceComparison(
+            activeListings = allActiveListings,
+            make = listing.make,
+            model = listing.model,
+            year = listing.year,
+            cityLabel = listing.city,
+            latitude = listing.latitude,
+            longitude = listing.longitude,
+            radiusMiles = searchRadiusMiles.coerceAtLeast(ListingCoachEngine.DEFAULT_COMPARISON_RADIUS_MILES),
+            sellerPriceUsd = priceText.toLongOrNull(),
+            excludeListingId = listing.id
+        )
+    }
+
+    Dialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        title = { Text(stringResource(R.string.edit_listing_title)) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 20.dp)
+                .widthIn(max = 540.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = listing.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    text = stringResource(R.string.edit_listing_title),
+                    style = MaterialTheme.typography.titleLarge
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it.filter(Char::isDigit).take(8) },
-                        label = { Text("Price ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("edit_listing_price_input")
-                    )
-                    OutlinedTextField(
-                        value = mileageText,
-                        onValueChange = { mileageText = it.filter(Char::isDigit).take(7) },
-                        label = { Text("Mileage") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("edit_listing_mileage_input")
-                    )
-                }
-                Text(
-                    text = "Condition",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
+                HorizontalDivider()
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .weight(1f, fill = false)
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    MarketplaceConstants.CONDITIONS.forEach { option ->
-                        FilterChip(
-                            selected = condition == option,
-                            onClick = { condition = option },
-                            label = { Text(option) }
+                    Text(
+                        text = listing.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    ListingCoachCard(
+                        assessment = coachAssessment,
+                        priceComparison = localPriceComparison,
+                        quickEditMode = true,
+                        onJumpToField = { target ->
+                            coroutineScope.launch {
+                                when (target) {
+                                    ListingCoachFieldTarget.PRICE -> {
+                                        priceMileageBringIntoView.bringIntoView()
+                                        priceFocus.requestFocus()
+                                    }
+                                    ListingCoachFieldTarget.MILEAGE -> {
+                                        priceMileageBringIntoView.bringIntoView()
+                                        mileageFocus.requestFocus()
+                                    }
+                                    ListingCoachFieldTarget.DESCRIPTION -> {
+                                        descriptionBringIntoView.bringIntoView()
+                                        descriptionFocus.requestFocus()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        },
+                        onOpenBuyerPreview = { showBuyerPreview = true },
+                        isBusy = isSaving
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(priceMileageBringIntoView),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = priceText,
+                            onValueChange = { priceText = it.filter(Char::isDigit).take(8) },
+                            label = { Text("Price ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(priceFocus)
+                                .testTag("edit_listing_price_input")
+                        )
+                        OutlinedTextField(
+                            value = mileageText,
+                            onValueChange = { mileageText = it.filter(Char::isDigit).take(7) },
+                            label = { Text("Mileage") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(mileageFocus)
+                                .testTag("edit_listing_mileage_input")
+                        )
+                    }
+                    Text(
+                        text = "Condition",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MarketplaceConstants.CONDITIONS.forEach { option ->
+                            FilterChip(
+                                selected = condition == option,
+                                onClick = { condition = option },
+                                label = { Text(option) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it.take(1000) },
+                        label = { Text("Seller Notes") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(descriptionBringIntoView)
+                            .focusRequester(descriptionFocus)
+                            .testTag("edit_listing_description_input")
+                    )
+                    if (errorText != null) {
+                        Text(
+                            text = errorText ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it.take(1000) },
-                    label = { Text("Seller Notes") },
-                    minLines = 3,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_listing_description_input")
-                )
-                if (errorText != null) {
-                    Text(
-                        text = errorText ?: "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val validationError = ProfileHubHelpers.validateListingEditInput(
-                        priceText = priceText,
-                        mileageText = mileageText,
-                        description = description
-                    )
-                    if (validationError != null) {
-                        errorText = validationError
-                        return@Button
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Cancel")
                     }
-                    isSaving = true
-                    errorText = null
-                    onSave(
-                        priceText.trim().toLong(),
-                        mileageText.trim().toLong(),
-                        condition,
-                        description.trim()
-                    ) { success ->
-                        isSaving = false
-                        if (success) onDismiss()
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val validationError = ProfileHubHelpers.validateListingEditInput(
+                                priceText = priceText,
+                                mileageText = mileageText,
+                                description = description
+                            )
+                            if (validationError != null) {
+                                errorText = validationError
+                                return@Button
+                            }
+                            isSaving = true
+                            errorText = null
+                            onSave(
+                                priceText.trim().toLong(),
+                                mileageText.trim().toLong(),
+                                condition,
+                                description.trim()
+                            ) { success ->
+                                isSaving = false
+                                if (success) onDismiss()
+                            }
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("edit_listing_save_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text("Save Changes")
+                        }
                     }
-                },
-                enabled = !isSaving,
-                modifier = Modifier.testTag("edit_listing_save_button")
-            ) {
-                if (isSaving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text("Save Changes")
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSaving) {
-                Text("Cancel")
             }
         }
-    )
+    }
+
+    if (showBuyerPreview) {
+        ListingBuyerPreviewDialog(
+            input = coachInput,
+            onDismiss = { showBuyerPreview = false }
+        )
+    }
 }

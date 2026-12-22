@@ -30,7 +30,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,10 +54,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,12 +67,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.model.LoanLeaseCalculator
 import com.example.data.model.LocationFilterState
 import com.example.data.model.SellerRatingSummary
+import com.example.data.model.TrueCostAssumptions
+import com.example.data.model.TrueCostCompareEngine
+import com.example.data.model.UiState
 import com.example.ui.theme.BrandDeepSlate
 import com.example.ui.theme.BrandEmeraldBright
 import com.example.ui.theme.EmeraldContainer
@@ -74,6 +85,7 @@ import com.example.ui.theme.EmeraldOnContainer
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.viewmodel.ExploreFilterState
 import com.example.ui.viewmodel.ListingWithDistance
+import com.example.ui.viewmodel.TrueCostSaveState
 import kotlin.math.roundToInt
 
 @Composable
@@ -381,6 +393,11 @@ fun QuickCompareFloatingTray(
     }
 }
 
+enum class CompareModalTab {
+    SPECS,
+    TRUE_COST
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickCompareModalSheet(
@@ -390,15 +407,59 @@ fun QuickCompareModalSheet(
     onRemoveListing: (String) -> Unit,
     onOpenListing: (String) -> Unit,
     onClearAll: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    availableListings: List<ListingWithDistance> = emptyList(),
+    onAddListing: ((String) -> Unit)? = null,
+    initialTab: CompareModalTab = CompareModalTab.SPECS,
+    initialAssumptions: TrueCostAssumptions = TrueCostAssumptions.defaults(),
+    savedPrefsState: UiState<TrueCostAssumptions?>? = null,
+    saveState: TrueCostSaveState = TrueCostSaveState.Idle,
+    onSaveAssumptions: ((TrueCostAssumptions) -> Unit)? = null,
+    onResetSavedAssumptions: (() -> Unit)? = null,
+    onRetryLoadPrefs: (() -> Unit)? = null,
+    onClearSaveState: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var trueCostAssumptions by remember {
+        mutableStateOf(
+            (savedPrefsState as? UiState.Success)?.data ?: initialAssumptions
+        )
+    }
+    var hasHydratedSavedPrefs by remember {
+        mutableStateOf(savedPrefsState is UiState.Success)
+    }
+    var hasLocalEdits by remember { mutableStateOf(false) }
+    var hydratedRevision by remember { mutableIntStateOf(0) }
+    var showAddCarDialog by remember { mutableStateOf(false) }
+
+    // Hydrate once when saved profile preferences arrive, without clobbering active edits.
+    LaunchedEffect(savedPrefsState) {
+        if (!hasHydratedSavedPrefs && savedPrefsState is UiState.Success) {
+            hasHydratedSavedPrefs = true
+            val loaded = savedPrefsState.data
+            if (!hasLocalEdits && loaded != null) {
+                trueCostAssumptions = loaded.copy(
+                    efficiencyOverrides = trueCostAssumptions.efficiencyOverrides
+                )
+                hydratedRevision++
+            }
+        }
+    }
+
     val lowestPrice = remember(selectedListings) { selectedListings.minOfOrNull { it.listing.price } }
     val lowestMileage = remember(selectedListings) { selectedListings.minOfOrNull { it.listing.mileage } }
     val closestDistance = remember(selectedListings) { selectedListings.minOfOrNull { it.distanceMiles } }
     val highestMpg = remember(selectedListings) {
         selectedListings.mapNotNull { it.listing.mpgCombined }.maxOrNull()
     }
+    val selectedIds = remember(selectedListings) { selectedListings.map { it.listing.id }.toSet() }
+    val addableListings = remember(availableListings, selectedIds) {
+        availableListings.filter {
+            it.listing.status.equals("active", ignoreCase = true) && !selectedIds.contains(it.listing.id)
+        }
+    }
+    val canAddMore = selectedListings.size < TrueCostCompareEngine.MAX_COMPARE_LISTINGS && onAddListing != null
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -422,11 +483,19 @@ fun QuickCompareModalSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Side-by-Side Compare (${selectedListings.size}/3)",
+                        text = if (activeTab == CompareModalTab.SPECS) {
+                            "Side-by-Side Compare (${selectedListings.size}/${TrueCostCompareEngine.MAX_COMPARE_LISTINGS})"
+                        } else {
+                            "${stringResource(R.string.true_cost_title)} (${selectedListings.size}/${TrueCostCompareEngine.MAX_COMPARE_LISTINGS})"
+                        },
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Highlighted badges mark lowest price, mileage, distance & highest MPG",
+                        text = if (activeTab == CompareModalTab.SPECS) {
+                            "Highlighted badges mark lowest price, mileage, distance & highest MPG"
+                        } else {
+                            stringResource(R.string.true_cost_subtitle)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -450,155 +519,262 @@ fun QuickCompareModalSheet(
                 }
             }
 
-            if (selectedListings.size < 2) {
-                EmptyStateCard(
-                    icon = Icons.Rounded.CompareArrows,
-                    title = "Select at least 2 cars to compare",
-                    subtitle = "Tap Compare on another listing card to see specs side by side.",
-                    action = {
-                        Button(
-                            onClick = onDismiss,
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text("Back to Listings")
-                        }
-                    }
-                )
-            } else {
-                Row(
+            // Tab switcher & Add Car action
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = activeTab == CompareModalTab.SPECS,
+                    onClick = { activeTab = CompareModalTab.SPECS },
+                    label = { Text(stringResource(R.string.compare_tab_specs)) },
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    selectedListings.forEach { item ->
-                        val car = item.listing
-                        val estMonthly = LoanLeaseCalculator.quickMonthlyEstimateUsd(car.price)
-                        val isBestPrice = lowestPrice != null && car.price == lowestPrice
-                        val isLowestMileage = lowestMileage != null && car.mileage == lowestMileage
-                        val isClosest = closestDistance != null && item.distanceMiles == closestDistance
-                        val isBestMpg = highestMpg != null && car.mpgCombined == highestMpg
-                        val isVerified = car.sellerVerified || verifiedSellerIds.contains(car.sellerId)
-                        val sellerRating = sellerRatingsMap[car.sellerId]
+                        .heightIn(min = 48.dp)
+                        .testTag("compare_tab_specs")
+                )
+                FilterChip(
+                    selected = activeTab == CompareModalTab.TRUE_COST,
+                    onClick = { activeTab = CompareModalTab.TRUE_COST },
+                    label = { Text(stringResource(R.string.compare_tab_true_cost)) },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("compare_tab_true_cost")
+                )
+                Spacer(Modifier.weight(1f))
+                if (canAddMore) {
+                    OutlinedButton(
+                        onClick = { showAddCarDialog = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("compare_add_car_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.compare_add_car))
+                    }
+                }
+            }
 
-                        Card(
-                            modifier = Modifier
-                                .width(228.dp)
-                                .testTag("compare_column_${car.id}"),
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isBestPrice) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CarPhoto(
-                                    imageKey = car.imageKey,
-                                    photoBase64 = car.photoBase64,
-                                    contentDescription = "${car.title} thumbnail",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(104.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-
-                                Text(
-                                    text = car.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    minLines = 2
-                                )
-
-                                CompareMetricRow(
-                                    label = "Price",
-                                    value = Formatters.price(car.price),
-                                    highlightBadge = if (isBestPrice) "Best Price" else null
-                                )
-                                CompareMetricRow(
-                                    label = "Est. Monthly",
-                                    value = "~${Formatters.price(estMonthly)}/mo"
-                                )
-                                CompareMetricRow(
-                                    label = "Mileage",
-                                    value = Formatters.mileage(car.mileage),
-                                    highlightBadge = if (isLowestMileage) "Lowest Mi" else null
-                                )
-                                CompareMetricRow(
-                                    label = "Efficiency",
-                                    value = if (car.mpgCombined != null) {
-                                        val unit = if (car.fuelType.equals("Electric", true)) "MPGe" else "MPG"
-                                        "${car.mpgCombined} $unit · ${car.fuelType}"
-                                    } else {
-                                        car.fuelType
-                                    },
-                                    highlightBadge = if (isBestMpg) "Best MPG" else null
-                                )
-                                CompareMetricRow(
-                                    label = "Drivetrain",
-                                    value = listOfNotNull(car.drivetrain, car.transmission).joinToString(" · ")
-                                )
-                                CompareMetricRow(
-                                    label = "Distance",
-                                    value = "${Formatters.distance(item.distanceMiles)} (${car.city})",
-                                    highlightBadge = if (isClosest) "Closest" else null
-                                )
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    if (isVerified) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.VerifiedUser,
-                                            contentDescription = "Verified seller",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+            when (activeTab) {
+                CompareModalTab.TRUE_COST -> {
+                    if (selectedListings.isEmpty()) {
+                        EmptyStateCard(
+                            icon = Icons.Rounded.CompareArrows,
+                            title = "Select cars to estimate ownership cost",
+                            subtitle = "Add up to 3 active listings to compare financing, fuel, insurance, maintenance, and title/registration.",
+                            action = {
+                                if (canAddMore) {
+                                    Button(
+                                        onClick = { showAddCarDialog = true },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("true_cost_empty_add_car_button")
+                                    ) {
+                                        Text(stringResource(R.string.compare_add_car))
                                     }
-                                    Text(
-                                        text = if (sellerRating != null && sellerRating.reviewCount > 0) {
-                                            "${car.sellerName} · ${"%.1f".format(sellerRating.averageRating)}★"
-                                        } else {
-                                            car.sellerName
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                } else {
+                                    Button(
+                                        onClick = onDismiss,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Back to Listings")
+                                    }
                                 }
+                            }
+                        )
+                    } else {
+                        TrueCostCompareSection(
+                            selectedListings = selectedListings,
+                            assumptions = trueCostAssumptions,
+                            onAssumptionsChange = {
+                                hasLocalEdits = true
+                                trueCostAssumptions = it
+                            },
+                            onResetAssumptions = {
+                                hasLocalEdits = false
+                                trueCostAssumptions = TrueCostAssumptions.defaults()
+                                hydratedRevision++
+                                onResetSavedAssumptions?.invoke()
+                            },
+                            onRemoveListing = onRemoveListing,
+                            onOpenListing = onOpenListing,
+                            onAddCarClick = if (canAddMore) ({ showAddCarDialog = true }) else null,
+                            savedPrefsState = savedPrefsState,
+                            saveState = saveState,
+                            hydratedRevision = hydratedRevision,
+                            onSaveAssumptions = onSaveAssumptions,
+                            onRetryLoadPrefs = onRetryLoadPrefs,
+                            onClearSaveState = onClearSaveState
+                        )
+                    }
+                }
 
-                                Button(
-                                    onClick = { onOpenListing(car.id) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("compare_open_${car.id}")
-                                ) {
-                                    Text("Inspect")
-                                    Spacer(Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                CompareModalTab.SPECS -> {
+                    if (selectedListings.size < 2) {
+                        EmptyStateCard(
+                            icon = Icons.Rounded.CompareArrows,
+                            title = "Select at least 2 cars to compare",
+                            subtitle = "Tap Compare on another listing card or add one here to see specs side by side.",
+                            action = {
+                                if (canAddMore) {
+                                    Button(
+                                        onClick = { showAddCarDialog = true },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text(stringResource(R.string.compare_add_car))
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = onDismiss,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Back to Listings")
+                                    }
                                 }
+                            }
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            selectedListings.forEach { item ->
+                                val car = item.listing
+                                val estMonthly = LoanLeaseCalculator.quickMonthlyEstimateUsd(car.price)
+                                val isBestPrice = lowestPrice != null && car.price == lowestPrice
+                                val isLowestMileage = lowestMileage != null && car.mileage == lowestMileage
+                                val isClosest = closestDistance != null && item.distanceMiles == closestDistance
+                                val isBestMpg = highestMpg != null && car.mpgCombined == highestMpg
+                                val isVerified = car.sellerVerified || verifiedSellerIds.contains(car.sellerId)
+                                val sellerRating = sellerRatingsMap[car.sellerId]
 
-                                OutlinedButton(
-                                    onClick = { onRemoveListing(car.id) },
+                                Card(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("compare_remove_${car.id}")
+                                        .width(228.dp)
+                                        .testTag("compare_column_${car.id}"),
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isBestPrice) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                    )
                                 ) {
-                                    Text("Remove")
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CarPhoto(
+                                            imageKey = car.imageKey,
+                                            photoBase64 = car.photoBase64,
+                                            contentDescription = "${car.title} thumbnail",
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(104.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+
+                                        Text(
+                                            text = car.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            minLines = 2
+                                        )
+
+                                        CompareMetricRow(
+                                            label = "Price",
+                                            value = Formatters.price(car.price),
+                                            highlightBadge = if (isBestPrice) "Best Price" else null
+                                        )
+                                        CompareMetricRow(
+                                            label = "Est. Monthly",
+                                            value = "~${Formatters.price(estMonthly)}/mo"
+                                        )
+                                        CompareMetricRow(
+                                            label = "Mileage",
+                                            value = Formatters.mileage(car.mileage),
+                                            highlightBadge = if (isLowestMileage) "Lowest Mi" else null
+                                        )
+                                        CompareMetricRow(
+                                            label = "Efficiency",
+                                            value = if (car.mpgCombined != null) {
+                                                val unit = if (car.fuelType.equals("Electric", true)) "MPGe" else "MPG"
+                                                "${car.mpgCombined} $unit · ${car.fuelType}"
+                                            } else {
+                                                car.fuelType
+                                            },
+                                            highlightBadge = if (isBestMpg) "Best MPG" else null
+                                        )
+                                        CompareMetricRow(
+                                            label = "Drivetrain",
+                                            value = listOfNotNull(car.drivetrain, car.transmission).joinToString(" · ")
+                                        )
+                                        CompareMetricRow(
+                                            label = "Distance",
+                                            value = "${Formatters.distance(item.distanceMiles)} (${car.city})",
+                                            highlightBadge = if (isClosest) "Closest" else null
+                                        )
+
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (isVerified) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.VerifiedUser,
+                                                    contentDescription = "Verified seller",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (sellerRating != null && sellerRating.reviewCount > 0) {
+                                                    "${car.sellerName} · ${"%.1f".format(sellerRating.averageRating)}★"
+                                                } else {
+                                                    car.sellerName
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = { onOpenListing(car.id) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("compare_open_${car.id}")
+                                        ) {
+                                            Text("Inspect")
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { onRemoveListing(car.id) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("compare_remove_${car.id}")
+                                        ) {
+                                            Text("Remove")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -607,6 +783,94 @@ fun QuickCompareModalSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (showAddCarDialog && onAddListing != null) {
+        AlertDialog(
+            onDismissRequest = { showAddCarDialog = false },
+            modifier = Modifier.testTag("compare_add_picker_dialog"),
+            title = {
+                Text(stringResource(R.string.compare_add_car_title))
+            },
+            text = {
+                if (addableListings.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.compare_add_car_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(addableListings, key = { it.listing.id }) { item ->
+                            val car = item.listing
+                            Card(
+                                onClick = {
+                                    onAddListing(car.id)
+                                    showAddCarDialog = false
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("compare_add_option_${car.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CarPhoto(
+                                        imageKey = car.imageKey,
+                                        photoBase64 = car.photoBase64,
+                                        contentDescription = "${car.title} thumbnail",
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = car.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${Formatters.price(car.price)} · ${car.fuelType} · ${car.city}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Add ${car.title}",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showAddCarDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Close")
+                }
+            }
+        )
     }
 }
 

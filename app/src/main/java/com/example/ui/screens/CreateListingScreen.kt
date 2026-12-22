@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +57,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -68,6 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -82,13 +88,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.CarListing
 import com.example.data.model.FirstTimeTitleComplianceEngine
+import com.example.data.model.ListingCoachEngine
+import com.example.data.model.ListingCoachFieldTarget
+import com.example.data.model.ListingCoachInput
 import com.example.data.model.MarketplaceConstants
+import com.example.data.model.UiState
 import com.example.data.remote.VinLookupUiState
 import com.example.data.remote.VinValidator
+import com.example.data.repository.ListingDraftData
+import com.example.data.repository.ListingDraftStore
 import com.example.ui.components.CarPhoto
 import com.example.ui.components.CreateListingFirstTimeMsoCard
 import com.example.ui.components.DriverLicenseVerificationDialog
 import com.example.ui.components.ImageCompressUtils
+import com.example.ui.components.ListingBuyerPreviewDialog
+import com.example.ui.components.ListingCoachCard
 import com.example.ui.components.SellerFirstTimeTitleChecklistSheet
 import com.example.ui.components.SellerVerificationPromptCard
 import com.example.ui.components.defaultImageKeyForBodyType
@@ -98,7 +112,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun CreateListingScreen(
     viewModel: MainViewModel,
@@ -107,10 +121,13 @@ fun CreateListingScreen(
 ) {
     val context = LocalContext.current
     val currentLoc by viewModel.locationFilter.collectAsStateWithLifecycle()
+    val activeListingsState by viewModel.activeListingsState.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val vinLookupState by viewModel.vinLookupState.collectAsStateWithLifecycle()
     val isCurrentUserVerified by viewModel.isCurrentUserVerified.collectAsStateWithLifecycle()
     val sellerVerificationState by viewModel.sellerVerificationState.collectAsStateWithLifecycle()
     var showVerifyDialog by remember { mutableStateOf(false) }
+    var showBuyerPreviewDialog by remember { mutableStateOf(false) }
 
     var vinText by rememberSaveable { mutableStateOf("") }
     var make by remember { mutableStateOf("") }
@@ -144,6 +161,8 @@ fun CreateListingScreen(
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
+    var draftRestoredBanner by remember { mutableStateOf(false) }
+    var draftSavedMessage by remember { mutableStateOf<String?>(null) }
     var firstTimeMsoEnabled by remember { mutableStateOf(false) }
     var showMsoChecklistSheet by remember { mutableStateOf(false) }
     var pendingTitlePrep by remember {
@@ -155,6 +174,62 @@ fun CreateListingScreen(
         )
     }
     val coroutineScope = rememberCoroutineScope()
+
+    val photoBringIntoView = remember { BringIntoViewRequester() }
+    val vinBringIntoView = remember { BringIntoViewRequester() }
+    val basicsBringIntoView = remember { BringIntoViewRequester() }
+    val priceMileageBringIntoView = remember { BringIntoViewRequester() }
+    val detailsBringIntoView = remember { BringIntoViewRequester() }
+    val paymentBringIntoView = remember { BringIntoViewRequester() }
+    val locationBringIntoView = remember { BringIntoViewRequester() }
+    val descriptionBringIntoView = remember { BringIntoViewRequester() }
+
+    val vinFocus = remember { FocusRequester() }
+    val makeFocus = remember { FocusRequester() }
+    val priceFocus = remember { FocusRequester() }
+    val mileageFocus = remember { FocusRequester() }
+    val mpgFocus = remember { FocusRequester() }
+    val descriptionFocus = remember { FocusRequester() }
+
+    LaunchedEffect(viewModel.currentUserId) {
+        val savedDraft = withContext(Dispatchers.IO) {
+            ListingDraftStore.loadDraft(context, viewModel.currentUserId)
+        }
+        if (savedDraft != null) {
+            vinText = savedDraft.vinText
+            make = savedDraft.make
+            model = savedDraft.model
+            yearText = savedDraft.yearText.ifBlank { "2022" }
+            priceText = savedDraft.priceText
+            mileageText = savedDraft.mileageText
+            if (savedDraft.bodyType in MarketplaceConstants.LISTING_BODY_TYPES) bodyType = savedDraft.bodyType
+            if (savedDraft.fuelType in MarketplaceConstants.FUEL_TYPES) fuelType = savedDraft.fuelType
+            if (savedDraft.transmission in MarketplaceConstants.TRANSMISSIONS) transmission = savedDraft.transmission
+            if (savedDraft.drivetrain in MarketplaceConstants.DRIVETRAINS) drivetrain = savedDraft.drivetrain
+            mpgText = savedDraft.mpgText
+            if (savedDraft.condition in MarketplaceConstants.CONDITIONS) condition = savedDraft.condition
+            if (savedDraft.color in MarketplaceConstants.EXTERIOR_COLORS) color = savedDraft.color
+            if (savedDraft.selectedCity.isNotBlank()) {
+                selectedCity = savedDraft.selectedCity
+                selectedLat = savedDraft.selectedLat
+                selectedLng = savedDraft.selectedLng
+            }
+            if (savedDraft.selectedPaymentMethods.isNotEmpty()) {
+                selectedPaymentMethods = savedDraft.selectedPaymentMethods.toSet()
+            }
+            selectedInstallmentCadences = savedDraft.selectedInstallmentCadences.toSet()
+            allowZeroDepositPlan = savedDraft.allowZeroDepositPlan
+            gigWorkEligible = savedDraft.gigWorkEligible
+            allowRentToOwnZeroDown = savedDraft.allowRentToOwnZeroDown
+            if (savedDraft.selectedGigPlatforms.isNotEmpty()) {
+                selectedGigPlatforms = savedDraft.selectedGigPlatforms.toSet()
+            }
+            description = savedDraft.description
+            photoBase64 = savedDraft.photoBase64
+            firstTimeMsoEnabled = savedDraft.firstTimeMsoEnabled
+            draftRestoredBanner = true
+        }
+    }
 
     LaunchedEffect(selectedCity) {
         if (pendingTitlePrep.completedItemIds.isEmpty()) {
@@ -259,6 +334,169 @@ fun CreateListingScreen(
                 .padding(innerPadding),
             contentAlignment = Alignment.TopCenter
         ) {
+            val coachInput = remember(
+                photoBase64,
+                make,
+                model,
+                yearText,
+                priceText,
+                mileageText,
+                vinText,
+                bodyType,
+                fuelType,
+                transmission,
+                drivetrain,
+                mpgText,
+                color,
+                condition,
+                selectedCity,
+                selectedLat,
+                selectedLng,
+                selectedPaymentMethods,
+                selectedInstallmentCadences,
+                allowZeroDepositPlan,
+                gigWorkEligible,
+                selectedGigPlatforms,
+                allowRentToOwnZeroDown,
+                description,
+                userProfile,
+                isCurrentUserVerified
+            ) {
+                ListingCoachInput(
+                    sellerId = viewModel.currentUserId,
+                    sellerName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: "You (Seller)",
+                    sellerVerified = isCurrentUserVerified,
+                    hasPhoto = !photoBase64.isNullOrBlank(),
+                    photoBase64 = photoBase64,
+                    make = make,
+                    model = model,
+                    year = yearText.toLongOrNull(),
+                    price = priceText.toLongOrNull(),
+                    mileage = mileageText.toLongOrNull(),
+                    vin = vinText.ifBlank { null },
+                    bodyType = bodyType,
+                    fuelType = fuelType,
+                    transmission = transmission,
+                    drivetrain = drivetrain,
+                    mpgCombined = mpgText.toLongOrNull(),
+                    color = color,
+                    condition = condition,
+                    city = selectedCity,
+                    latitude = selectedLat,
+                    longitude = selectedLng,
+                    acceptedPaymentMethods = MarketplaceConstants.PAYMENT_METHODS.filter {
+                        selectedPaymentMethods.contains(it)
+                    },
+                    installmentCadences = MarketplaceConstants.INSTALLMENT_CADENCES.filter {
+                        selectedInstallmentCadences.contains(it)
+                    },
+                    allowZeroDepositPlan = allowZeroDepositPlan,
+                    gigWorkEligible = gigWorkEligible,
+                    gigPlatforms = if (gigWorkEligible) {
+                        MarketplaceConstants.GIG_PLATFORMS.filter { selectedGigPlatforms.contains(it) }
+                    } else emptyList(),
+                    allowRentToOwnZeroDown = gigWorkEligible && allowRentToOwnZeroDown,
+                    description = description
+                )
+            }
+            val coachAssessment = remember(coachInput) {
+                ListingCoachEngine.evaluate(coachInput)
+            }
+            val activeListings = (activeListingsState as? UiState.Success)?.data.orEmpty()
+            val localPriceComparison = remember(
+                activeListings,
+                make,
+                model,
+                yearText,
+                selectedCity,
+                selectedLat,
+                selectedLng,
+                currentLoc.radiusMiles,
+                priceText
+            ) {
+                ListingCoachEngine.computeLocalPriceComparison(
+                    activeListings = activeListings,
+                    make = make,
+                    model = model,
+                    year = yearText.toLongOrNull(),
+                    cityLabel = selectedCity,
+                    latitude = selectedLat,
+                    longitude = selectedLng,
+                    radiusMiles = currentLoc.radiusMiles.coerceAtLeast(ListingCoachEngine.DEFAULT_COMPARISON_RADIUS_MILES),
+                    sellerPriceUsd = priceText.toLongOrNull()
+                )
+            }
+
+            fun saveCurrentDraftLocally() {
+                val draft = ListingDraftData(
+                    vinText = vinText,
+                    make = make,
+                    model = model,
+                    yearText = yearText,
+                    priceText = priceText,
+                    mileageText = mileageText,
+                    bodyType = bodyType,
+                    fuelType = fuelType,
+                    transmission = transmission,
+                    drivetrain = drivetrain,
+                    mpgText = mpgText,
+                    condition = condition,
+                    color = color,
+                    selectedCity = selectedCity,
+                    selectedLat = selectedLat,
+                    selectedLng = selectedLng,
+                    selectedPaymentMethods = selectedPaymentMethods.toList(),
+                    selectedInstallmentCadences = selectedInstallmentCadences.toList(),
+                    allowZeroDepositPlan = allowZeroDepositPlan,
+                    gigWorkEligible = gigWorkEligible,
+                    allowRentToOwnZeroDown = allowRentToOwnZeroDown,
+                    selectedGigPlatforms = selectedGigPlatforms.toList(),
+                    description = description,
+                    photoBase64 = photoBase64,
+                    firstTimeMsoEnabled = firstTimeMsoEnabled,
+                    savedAtEpochMs = System.currentTimeMillis()
+                )
+                coroutineScope.launch(Dispatchers.IO) {
+                    ListingDraftStore.saveDraft(context, viewModel.currentUserId, draft)
+                }
+                draftSavedMessage = context.getString(R.string.listing_coach_draft_saved)
+                draftRestoredBanner = false
+            }
+
+            fun jumpToFieldTarget(target: ListingCoachFieldTarget) {
+                coroutineScope.launch {
+                    when (target) {
+                        ListingCoachFieldTarget.PHOTO -> photoBringIntoView.bringIntoView()
+                        ListingCoachFieldTarget.VIN -> {
+                            vinBringIntoView.bringIntoView()
+                            vinFocus.requestFocus()
+                        }
+                        ListingCoachFieldTarget.BASICS -> {
+                            basicsBringIntoView.bringIntoView()
+                            makeFocus.requestFocus()
+                        }
+                        ListingCoachFieldTarget.PRICE -> {
+                            priceMileageBringIntoView.bringIntoView()
+                            priceFocus.requestFocus()
+                        }
+                        ListingCoachFieldTarget.MILEAGE -> {
+                            priceMileageBringIntoView.bringIntoView()
+                            mileageFocus.requestFocus()
+                        }
+                        ListingCoachFieldTarget.DETAILS -> {
+                            detailsBringIntoView.bringIntoView()
+                            mpgFocus.requestFocus()
+                        }
+                        ListingCoachFieldTarget.PAYMENT -> paymentBringIntoView.bringIntoView()
+                        ListingCoachFieldTarget.LOCATION -> locationBringIntoView.bringIntoView()
+                        ListingCoachFieldTarget.DESCRIPTION -> {
+                            descriptionBringIntoView.bringIntoView()
+                            descriptionFocus.requestFocus()
+                        }
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -267,6 +505,63 @@ fun CreateListingScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (draftRestoredBanner) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_listing_draft_restored_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.listing_coach_draft_restored),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            TextButton(
+                                onClick = {
+                                    coroutineScope.launch(Dispatchers.IO) {
+                                        ListingDraftStore.clearDraft(context, viewModel.currentUserId)
+                                    }
+                                    vinText = ""
+                                    make = ""
+                                    model = ""
+                                    yearText = "2022"
+                                    priceText = ""
+                                    mileageText = ""
+                                    mpgText = ""
+                                    description = ""
+                                    photoBase64 = null
+                                    draftRestoredBanner = false
+                                    draftSavedMessage = null
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("create_listing_discard_draft_button")
+                            ) {
+                                Text(stringResource(R.string.listing_coach_discard_draft))
+                            }
+                        }
+                    }
+                }
+
+                ListingCoachCard(
+                    assessment = coachAssessment,
+                    priceComparison = localPriceComparison,
+                    onJumpToField = ::jumpToFieldTarget,
+                    onOpenBuyerPreview = { showBuyerPreviewDialog = true },
+                    onSaveDraft = ::saveCurrentDraftLocally,
+                    draftSavedMessage = draftSavedMessage,
+                    isBusy = isSubmitting
+                )
+
                 // Vehicle photo preview + device camera & gallery upload controls
                 Surface(
                     shape = MaterialTheme.shapes.medium,
@@ -274,6 +569,7 @@ fun CreateListingScreen(
                     tonalElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(photoBringIntoView)
                         .testTag("camera_upload_section")
                 ) {
                     Column(
@@ -483,6 +779,7 @@ fun CreateListingScreen(
                     tonalElevation = 2.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(vinBringIntoView)
                         .testTag("vin_quick_fill_card")
                 ) {
                     Column(
@@ -552,6 +849,7 @@ fun CreateListingScreen(
                                 singleLine = true,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .focusRequester(vinFocus)
                                     .testTag("listing_vin_input")
                             )
                             FilledTonalButton(
@@ -641,7 +939,10 @@ fun CreateListingScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.bringIntoViewRequester(basicsBringIntoView)
+                ) {
                     OutlinedTextField(
                         value = make,
                         onValueChange = { make = it },
@@ -649,6 +950,7 @@ fun CreateListingScreen(
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(makeFocus)
                             .testTag("listing_make_input")
                     )
                     OutlinedTextField(
@@ -662,7 +964,10 @@ fun CreateListingScreen(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.bringIntoViewRequester(priceMileageBringIntoView)
+                ) {
                     OutlinedTextField(
                         value = yearText,
                         onValueChange = { yearText = it.filter(Char::isDigit).take(4) },
@@ -681,6 +986,7 @@ fun CreateListingScreen(
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(priceFocus)
                             .testTag("listing_price_input")
                     )
                     OutlinedTextField(
@@ -691,6 +997,7 @@ fun CreateListingScreen(
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
+                            .focusRequester(mileageFocus)
                             .testTag("listing_mileage_input")
                     )
                 }
@@ -736,6 +1043,8 @@ fun CreateListingScreen(
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(detailsBringIntoView)
+                        .focusRequester(mpgFocus)
                         .testTag("listing_mpg_input")
                 )
 
@@ -754,7 +1063,10 @@ fun CreateListingScreen(
                 )
 
                 // Accepted payment methods (multi-select)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.bringIntoViewRequester(paymentBringIntoView)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -994,35 +1306,40 @@ fun CreateListingScreen(
                 }
 
                 // Location selector
-                Text("Vehicle Location", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.bringIntoViewRequester(locationBringIntoView)
                 ) {
-                    FilterChip(
-                        selected = selectedCity == currentLoc.cityLabel,
-                        onClick = {
-                            selectedCity = currentLoc.cityLabel
-                            selectedLat = currentLoc.latitude
-                            selectedLng = currentLoc.longitude
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text("Current (${currentLoc.cityLabel})") }
-                    )
-                    MarketplaceConstants.CITY_PRESETS.forEach { preset ->
+                    Text("Vehicle Location", style = MaterialTheme.typography.titleSmall)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         FilterChip(
-                            selected = selectedCity == preset.label,
+                            selected = selectedCity == currentLoc.cityLabel,
                             onClick = {
-                                selectedCity = preset.label
-                                selectedLat = preset.latitude
-                                selectedLng = preset.longitude
+                                selectedCity = currentLoc.cityLabel
+                                selectedLat = currentLoc.latitude
+                                selectedLng = currentLoc.longitude
                             },
-                            label = { Text(preset.label) }
+                            leadingIcon = {
+                                Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Current (${currentLoc.cityLabel})") }
                         )
+                        MarketplaceConstants.CITY_PRESETS.forEach { preset ->
+                            FilterChip(
+                                selected = selectedCity == preset.label,
+                                onClick = {
+                                    selectedCity = preset.label
+                                    selectedLat = preset.latitude
+                                    selectedLng = preset.longitude
+                                },
+                                label = { Text(preset.label) }
+                            )
+                        }
                     }
                 }
 
@@ -1034,6 +1351,8 @@ fun CreateListingScreen(
                     maxLines = 6,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .bringIntoViewRequester(descriptionBringIntoView)
+                        .focusRequester(descriptionFocus)
                         .testTag("listing_description_input")
                 )
 
@@ -1159,6 +1478,9 @@ fun CreateListingScreen(
                                 ) { result ->
                                     isSubmitting = false
                                     result.onSuccess { newId ->
+                                        coroutineScope.launch(Dispatchers.IO) {
+                                            ListingDraftStore.clearDraft(context, viewModel.currentUserId)
+                                        }
                                         onCreated(newId)
                                     }.onFailure { err ->
                                         errorMsg = err.localizedMessage ?: "Failed to publish car listing."
@@ -1187,6 +1509,49 @@ fun CreateListingScreen(
                 Spacer(Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showBuyerPreviewDialog) {
+        val previewInput = ListingCoachInput(
+            sellerId = viewModel.currentUserId,
+            sellerName = userProfile?.displayName?.takeIf { it.isNotBlank() } ?: "You (Seller)",
+            sellerVerified = isCurrentUserVerified,
+            hasPhoto = !photoBase64.isNullOrBlank(),
+            photoBase64 = photoBase64,
+            make = make,
+            model = model,
+            year = yearText.toLongOrNull(),
+            price = priceText.toLongOrNull(),
+            mileage = mileageText.toLongOrNull(),
+            vin = vinText.ifBlank { null },
+            bodyType = bodyType,
+            fuelType = fuelType,
+            transmission = transmission,
+            drivetrain = drivetrain,
+            mpgCombined = mpgText.toLongOrNull(),
+            color = color,
+            condition = condition,
+            city = selectedCity,
+            latitude = selectedLat,
+            longitude = selectedLng,
+            acceptedPaymentMethods = MarketplaceConstants.PAYMENT_METHODS.filter {
+                selectedPaymentMethods.contains(it)
+            },
+            installmentCadences = MarketplaceConstants.INSTALLMENT_CADENCES.filter {
+                selectedInstallmentCadences.contains(it)
+            },
+            allowZeroDepositPlan = allowZeroDepositPlan,
+            gigWorkEligible = gigWorkEligible,
+            gigPlatforms = if (gigWorkEligible) {
+                MarketplaceConstants.GIG_PLATFORMS.filter { selectedGigPlatforms.contains(it) }
+            } else emptyList(),
+            allowRentToOwnZeroDown = gigWorkEligible && allowRentToOwnZeroDown,
+            description = description
+        )
+        ListingBuyerPreviewDialog(
+            input = previewInput,
+            onDismiss = { showBuyerPreviewDialog = false }
+        )
     }
 
     if (showVerifyDialog) {

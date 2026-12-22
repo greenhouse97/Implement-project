@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -406,6 +407,8 @@ class GigLeasePickupPaymentTest {
             }
         }
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gig_pickup_tab_PICKUP_PLAN").performClick()
+        composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Due-at-Pickup Settlement").assertIsDisplayed()
         composeRule.onNodeWithText("Pending").assertIsDisplayed()
@@ -446,30 +449,37 @@ class GigLeasePickupPaymentTest {
         }
         composeRule.waitForIdle()
 
-        // Check non-waived fee renders
+        // Check non-waived fee renders on pickup plan tab
+        composeRule.onNodeWithTag("gig_pickup_tab_PICKUP_PLAN").performClick()
+        composeRule.waitForIdle()
+
         composeRule.onNodeWithText("\$40").assertIsDisplayed()
         composeRule.onNodeWithText("\$685").assertIsDisplayed()
 
+        // Check initial 0/5 progress before scrolling down
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
+            .performScrollToNode(hasTestTag("gig_pickup_checklist_count"))
+        composeRule.onNodeWithTag("gig_pickup_checklist_count").assertTextEquals("0/5")
+
         // Scroll to and toggle first two checklist items
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
             .performScrollToNode(hasTestTag("gig_pickup_item_pk_dl"))
-        composeRule.onNodeWithText("0/5").assertIsDisplayed()
         composeRule.onNodeWithTag("gig_pickup_item_pk_dl").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("1/5").assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_pickup_checklist_count").assertTextEquals("1/5")
 
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
             .performScrollToNode(hasTestTag("gig_pickup_item_pk_ins"))
         composeRule.onNodeWithTag("gig_pickup_item_pk_ins").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("2/5").assertIsDisplayed()
+        composeRule.onNodeWithTag("gig_pickup_checklist_count").assertTextEquals("2/5")
 
         // Enter pickup note longer than max chars and save
         val overLimitNote = "A".repeat(GigLeasePickupPaymentEngine.MAX_PICKUP_NOTE_CHARS + 20)
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
             .performScrollToNode(hasTestTag("gig_pickup_note_input"))
         composeRule.onNodeWithTag("gig_pickup_note_input").performTextInput(overLimitNote)
-        composeRule.onNode(hasScrollToNodeAction())
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
             .performScrollToNode(hasTestTag("gig_pickup_save_note_button"))
         composeRule.onNodeWithTag("gig_pickup_save_note_button").performClick()
         composeRule.waitForIdle()
@@ -481,7 +491,11 @@ class GigLeasePickupPaymentTest {
         assertFalse(lastSave.third)
 
         // Now replace with a valid note within limit and save
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
+            .performScrollToNode(hasTestTag("gig_pickup_note_input"))
         composeRule.onNodeWithTag("gig_pickup_note_input").performTextReplacement("Sat 10:30 AM · Hub")
+        composeRule.onNodeWithTag("gig_pickup_plan_list")
+            .performScrollToNode(hasTestTag("gig_pickup_save_note_button"))
         composeRule.onNodeWithTag("gig_pickup_save_note_button").performClick()
         composeRule.waitForIdle()
         assertEquals("Sat 10:30 AM · Hub", savedCalls.last().second)

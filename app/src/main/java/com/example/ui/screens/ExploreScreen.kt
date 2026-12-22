@@ -101,6 +101,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.VerifiedUser
 import com.example.data.model.CarSortOption
+import com.example.data.model.GigLeaseApplication
 import com.example.data.model.JurisdictionRegistrationEngine
 import com.example.data.model.MarketplaceConstants
 import com.example.data.model.UiState
@@ -111,10 +112,15 @@ import com.example.ui.components.EmptyFilterRecoveryActions
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.ExploreFilterSidebar
 import com.example.ui.components.Formatters
+import com.example.ui.components.GigLeaseApplicationScreen
+import com.example.ui.components.GigLeasePickupPaymentScreen
+import com.example.ui.components.GigLeaseTrackingDashboardScreen
 import com.example.ui.components.HomeClosingProgressCard
+import com.example.ui.components.HomeGigLeaseShortcutCard
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.MonthlyBudgetFilterCard
 import com.example.ui.components.NearbyCarsMapView
+import com.example.ui.components.PickupPaymentTab
 import com.example.ui.components.PriceTrendsCard
 import com.example.ui.components.QuickCompareFloatingTray
 import com.example.ui.components.QuickCompareModalSheet
@@ -157,24 +163,32 @@ fun ExploreScreen(
     val conversationsState by viewModel.conversationsState.collectAsStateWithLifecycle()
     val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
     val compareListingIds by viewModel.compareListingIds.collectAsStateWithLifecycle()
+    val trueCostPrefsState by viewModel.trueCostPrefsState.collectAsStateWithLifecycle()
+    val trueCostSaveState by viewModel.trueCostSaveState.collectAsStateWithLifecycle()
+    val gigLeaseApplicationsState by viewModel.gigLeaseApplicationsState.collectAsStateWithLifecycle()
+    val gigLeaseSaveState by viewModel.gigLeaseSaveState.collectAsStateWithLifecycle()
 
     val allActiveListings = (activeListingsState as? UiState.Success)?.data.orEmpty()
+    val gigLeaseApplications = (gigLeaseApplicationsState as? UiState.Success)?.data.orEmpty()
     val matchingCount = (filteredState as? UiState.Success)?.data?.size ?: 0
     val recentSearches = (recentSearchesState as? UiState.Success)?.data.orEmpty()
     val allConversations = (conversationsState as? UiState.Success)?.data.orEmpty()
-    val compareListings = remember(compareListingIds, allActiveListings, locationFilter) {
-        compareListingIds.mapNotNull { id ->
-            allActiveListings.firstOrNull { it.id == id }?.let { car ->
-                ListingWithDistance(
-                    listing = car,
-                    distanceMiles = GeoUtils.distanceMiles(
-                        locationFilter.latitude,
-                        locationFilter.longitude,
-                        car.latitude,
-                        car.longitude
-                    )
+    val availableCompareListings = remember(allActiveListings, locationFilter) {
+        allActiveListings.map { car ->
+            ListingWithDistance(
+                listing = car,
+                distanceMiles = GeoUtils.distanceMiles(
+                    locationFilter.latitude,
+                    locationFilter.longitude,
+                    car.latitude,
+                    car.longitude
                 )
-            }
+            )
+        }
+    }
+    val compareListings = remember(compareListingIds, availableCompareListings) {
+        compareListingIds.mapNotNull { id ->
+            availableCompareListings.firstOrNull { it.listing.id == id }
         }
     }
     var isSearchFocused by remember { mutableStateOf(false) }
@@ -186,6 +200,10 @@ fun ExploreScreen(
     var isMapView by rememberSaveable { mutableStateOf(false) }
     var activeWizardRoomId by rememberSaveable { mutableStateOf<String?>(null) }
     var wizardInitialStep by rememberSaveable { mutableStateOf(0) }
+    var showHomeGigLeaseTracker by rememberSaveable { mutableStateOf(false) }
+    var activeHomePickupAppId by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeHomePickupInitialTab by rememberSaveable { mutableStateOf(PickupPaymentTab.PAYMENTS) }
+    var activeHomeGigLeaseApp by remember { mutableStateOf<GigLeaseApplication?>(null) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -540,6 +558,20 @@ fun ExploreScreen(
                             activeWizardRoomId = ""
                         }
                     )
+                }
+
+                // Direct 1-Tap Rent-to-Own Payments, Statements & Pickup Shortcut
+                if (gigLeaseApplications.isNotEmpty()) {
+                    item(key = "home_gig_lease_shortcut") {
+                        HomeGigLeaseShortcutCard(
+                            applications = gigLeaseApplications,
+                            onOpenPickupPayments = { app, tab ->
+                                activeHomePickupInitialTab = tab
+                                activeHomePickupAppId = app.effectiveId()
+                            },
+                            onOpenTracker = { showHomeGigLeaseTracker = true }
+                        )
+                    }
                 }
 
                 // Live Location & Radius Card
@@ -1483,6 +1515,17 @@ fun ExploreScreen(
                 com.example.data.model.CarListing(city = locationFilter.cityLabel)
             ).stateCode
         }
+        val inspections by viewModel.inspections.collectAsStateWithLifecycle()
+        val inspectionBusy by viewModel.inspectionActionBusy.collectAsStateWithLifecycle()
+        var showWizardInspectionSheet by remember { mutableStateOf(false) }
+        val roomInspection = remember(inspections, selectedRoom?.effectiveRoomId(), selectedRoom?.listingId) {
+            selectedRoom?.let { r ->
+                inspections.firstOrNull { insp ->
+                    (r.effectiveRoomId().isNotBlank() && insp.closingRoomId == r.effectiveRoomId()) ||
+                        (!r.listingId.isNullOrBlank() && insp.listingId == r.listingId)
+                }
+            }
+        }
         TitleClosingWizardSheet(
             initialOriginState = selectedRoom?.originStateCode ?: homeStateCode,
             initialDestinationState = selectedRoom?.destinationStateCode ?: if (homeStateCode == "KY") "CA" else "KY",
@@ -1501,8 +1544,32 @@ fun ExploreScreen(
                     }
                 }
             },
+            driveSureInspection = roomInspection,
+            onOpenDriveSureInspection = { showWizardInspectionSheet = true },
             onDismiss = { activeWizardRoomId = null }
         )
+        if (showWizardInspectionSheet && roomInspection != null) {
+            com.example.ui.components.DriveSureInspectionSheet(
+                listing = roomInspection.listingId.let { viewModel.findListingById(it) },
+                vehicleTitle = roomInspection.vehicleTitle,
+                currentUserId = viewModel.currentUserId,
+                currentUserName = userProfile?.displayName.orEmpty().ifBlank { "User" },
+                inspection = roomInspection,
+                isBusy = inspectionBusy,
+                onDismiss = { showWizardInspectionSheet = false },
+                onSubmitRequest = { _, _, _ -> },
+                onAccept = { insp, note -> viewModel.acceptDriveSureInspection(insp, note) },
+                onCounterProposal = { insp, dt, loc, note -> viewModel.counterDriveSureInspection(insp, dt, loc, note) },
+                onDecline = { insp, reason -> viewModel.declineDriveSureInspection(insp, reason) },
+                onCancel = { insp, reason -> viewModel.cancelDriveSureInspection(insp, reason) },
+                onSaveDraft = { insp, name, creds, items, photos ->
+                    viewModel.saveDriveSureChecklistDraft(insp, name, creds, items, photos)
+                },
+                onFinalize = { insp, name, creds, items, photos, ack ->
+                    viewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+                }
+            )
+        }
     }
 
     if (showCompareModal) {
@@ -1510,6 +1577,8 @@ fun ExploreScreen(
             selectedListings = compareListings,
             sellerRatingsMap = sellerRatingsMap,
             verifiedSellerIds = verifiedSellerIds,
+            availableListings = availableCompareListings,
+            onAddListing = { viewModel.toggleCompareListing(it) },
             onRemoveListing = { viewModel.toggleCompareListing(it) },
             onOpenListing = { listingId ->
                 showCompareModal = false
@@ -1519,8 +1588,122 @@ fun ExploreScreen(
                 viewModel.clearCompareListings()
                 showCompareModal = false
             },
-            onDismiss = { showCompareModal = false }
+            onDismiss = { showCompareModal = false },
+            savedPrefsState = trueCostPrefsState,
+            saveState = trueCostSaveState,
+            onSaveAssumptions = { viewModel.saveTrueCostAssumptions(it) },
+            onResetSavedAssumptions = { viewModel.resetSavedTrueCostAssumptions() },
+            onRetryLoadPrefs = { viewModel.retryTrueCostAssumptions() },
+            onClearSaveState = { viewModel.clearTrueCostSaveState() }
         )
+    }
+
+    if (showHomeGigLeaseTracker) {
+        GigLeaseTrackingDashboardScreen(
+            applicationsState = gigLeaseApplicationsState,
+            onStartNew = {
+                viewModel.resetGigLeaseSaveState()
+                activeHomeGigLeaseApp = viewModel.createDraftGigLeaseApplication(city = locationFilter.cityLabel)
+            },
+            onOpenApplication = { app ->
+                viewModel.resetGigLeaseSaveState()
+                activeHomeGigLeaseApp = app
+            },
+            onOpenPickupPayments = { app ->
+                activeHomePickupInitialTab = PickupPaymentTab.PAYMENTS
+                activeHomePickupAppId = app.effectiveId()
+            },
+            onDuplicateAsDraft = { source ->
+                viewModel.resetGigLeaseSaveState()
+                activeHomeGigLeaseApp = viewModel.duplicateGigLeaseAsDraft(source)
+            },
+            onWithdrawApplication = { target ->
+                viewModel.withdrawGigLeaseApplication(target.effectiveId())
+            },
+            onDeleteDraft = { target ->
+                viewModel.deleteGigLeaseApplication(target.effectiveId())
+            },
+            onRetry = { viewModel.retryGigLeaseApplications() },
+            onDismiss = { showHomeGigLeaseTracker = false }
+        )
+    }
+
+    val openHomeApp = activeHomeGigLeaseApp
+    if (openHomeApp != null) {
+        GigLeaseApplicationScreen(
+            initialApplication = openHomeApp,
+            saveState = gigLeaseSaveState,
+            onSaveApplication = { updated, submitForReview, callback ->
+                viewModel.saveGigLeaseApplication(
+                    application = updated,
+                    submitForReview = submitForReview,
+                    onResult = { res ->
+                        callback(res)
+                        if (res.isSuccess && submitForReview) {
+                            activeHomeGigLeaseApp = null
+                        } else if (res.isSuccess) {
+                            res.getOrNull()?.let { activeHomeGigLeaseApp = it }
+                        }
+                    }
+                )
+            },
+            onDismiss = { activeHomeGigLeaseApp = null }
+        )
+    }
+
+    val targetHomePickupId = activeHomePickupAppId
+    if (targetHomePickupId != null) {
+        val livePickupApp = gigLeaseApplications.firstOrNull { it.effectiveId() == targetHomePickupId }
+        if (livePickupApp != null) {
+            GigLeasePickupPaymentScreen(
+                application = livePickupApp,
+                onSavePickupProgress = { ids, note, confirmed ->
+                    viewModel.saveGigLeasePickupProgress(
+                        applicationId = livePickupApp.effectiveId(),
+                        completedChecklistIds = ids,
+                        pickupScheduleNote = note,
+                        pickupSettlementConfirmed = confirmed
+                    )
+                },
+                onLogPayment = { amountUsd, daysCovered, note ->
+                    viewModel.logGigLeasePayment(
+                        application = livePickupApp,
+                        amountUsd = amountUsd,
+                        daysCovered = daysCovered,
+                        referenceNote = note
+                    )
+                },
+                onRemovePayment = { paymentId ->
+                    viewModel.removeGigLeasePayment(
+                        application = livePickupApp,
+                        paymentId = paymentId
+                    )
+                },
+                onLogFlexiblePayment = { submission ->
+                    viewModel.logFlexibleGigLeasePayment(
+                        application = livePickupApp,
+                        submission = submission
+                    )
+                },
+                onSaveAchDecisions = { items, carriedUsd, message ->
+                    viewModel.saveAchExceptionDecisions(
+                        application = livePickupApp,
+                        items = items,
+                        carriedForwardShortfallUsd = carriedUsd,
+                        successMessage = message
+                    )
+                },
+                onSavePaperMail = { prefs, message ->
+                    viewModel.saveGigLeasePaperMail(
+                        application = livePickupApp,
+                        preferences = prefs,
+                        successMessage = message
+                    )
+                },
+                initialTab = activeHomePickupInitialTab,
+                onDismiss = { activeHomePickupAppId = null }
+            )
+        }
     }
 }
 

@@ -127,8 +127,11 @@ import com.example.data.model.ClosingRoom
 import com.example.data.model.FirstTimeTitleComplianceEngine
 import com.example.data.model.SellerTitlePrep
 import com.example.data.model.VehicleAuction
+import com.example.data.model.DriveSureInspection
 import com.example.ui.components.CarDetailFirstTimeTitleCard
 import com.example.ui.components.ClosingHandoffBannerCard
+import com.example.ui.components.DriveSureInspectionBanner
+import com.example.ui.components.DriveSureInspectionSheet
 import com.example.ui.components.LiveAuctionArenaDialog
 import com.example.ui.components.HostAuctionDialog
 import com.example.ui.components.ExpandedVehicleMapDialog
@@ -198,7 +201,11 @@ fun CarDetailScreen(
     var showHostAuctionDialog by remember { mutableStateOf(false) }
     var showExpandedMapDialog by remember { mutableStateOf(false) }
     var showMsoChecklistSheet by remember { mutableStateOf(false) }
+    var showDriveSureSheet by remember { mutableStateOf(false) }
     var handoffClosingRoom by remember { mutableStateOf<ClosingRoom?>(null) }
+    val inspectionsState by viewModel.inspectionsState.collectAsStateWithLifecycle()
+    val inspections by viewModel.inspections.collectAsStateWithLifecycle()
+    val inspectionBusy by viewModel.inspectionActionBusy.collectAsStateWithLifecycle()
     var selectedPaymentMethod by remember { mutableStateOf("Cash") }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -593,6 +600,21 @@ fun CarDetailScreen(
                                         }
                                     }
                                 }
+                            )
+
+                            val listingInspection = remember(inspections, listingId, currentCar?.sellerId, viewModel.currentUserId, isOwner) {
+                                inspections.firstOrNull { insp ->
+                                    insp.listingId == listingId &&
+                                        (isOwner || insp.buyerId == viewModel.currentUserId)
+                                }
+                            }
+                            DriveSureInspectionBanner(
+                                inspection = listingInspection,
+                                isOwner = isOwner,
+                                isListingActive = currentCar.status == "active",
+                                isLoading = inspectionsState is UiState.Loading && listingInspection == null,
+                                errorMessage = (inspectionsState as? UiState.Error)?.message,
+                                onOpen = { showDriveSureSheet = true }
                             )
 
                             if (matchingAuction == null && isOwner && currentCar.status == "active") {
@@ -1396,6 +1418,9 @@ fun CarDetailScreen(
             it.effectiveRoomId() == activeRoom.effectiveRoomId()
         } ?: activeRoom
         val conversationsList = (conversationsUi as? UiState.Success)?.data.orEmpty()
+        val listingInspectionForRoom = inspections.firstOrNull {
+            it.listingId == listingId && (isOwner || it.buyerId == viewModel.currentUserId)
+        }
         TitleClosingWizardSheet(
             existingRoom = liveRoom,
             activeConversations = conversationsList,
@@ -1403,9 +1428,49 @@ fun CarDetailScreen(
             onSaveClosingRoom = { updatedRoom, silent ->
                 viewModel.saveClosingRoom(updatedRoom, silent = silent) { saved ->
                     handoffClosingRoom = saved
+                    if (listingInspectionForRoom != null && listingInspectionForRoom.closingRoomId != saved.effectiveRoomId()) {
+                        viewModel.linkInspectionToClosingRoom(listingInspectionForRoom, saved.effectiveRoomId())
+                    }
                 }
             },
+            driveSureInspection = listingInspectionForRoom,
+            onOpenDriveSureInspection = { showDriveSureSheet = true },
             onDismiss = { handoffClosingRoom = null }
+        )
+    }
+
+    if (showDriveSureSheet && currentCar != null) {
+        val activeInspection = inspections.firstOrNull { insp ->
+            insp.listingId == listingId && (isOwner || insp.buyerId == viewModel.currentUserId)
+        }
+        val activeRoomId = handoffClosingRoom?.effectiveRoomId() ?: matchingClosingRoom?.effectiveRoomId()
+        DriveSureInspectionSheet(
+            listing = currentCar,
+            vehicleTitle = currentCar.title,
+            currentUserId = viewModel.currentUserId,
+            currentUserName = (userProfile?.displayName).orEmpty().ifBlank { "User" },
+            inspection = activeInspection,
+            isBusy = inspectionBusy,
+            onDismiss = { showDriveSureSheet = false },
+            onSubmitRequest = { dateTime, location, message ->
+                viewModel.requestDriveSureInspection(
+                    listing = currentCar,
+                    proposedDateTimeLabel = dateTime,
+                    proposedLocation = location,
+                    buyerMessage = message,
+                    closingRoomId = activeRoomId
+                )
+            },
+            onAccept = { insp, note -> viewModel.acceptDriveSureInspection(insp, note) },
+            onCounterProposal = { insp, dt, loc, note -> viewModel.counterDriveSureInspection(insp, dt, loc, note) },
+            onDecline = { insp, reason -> viewModel.declineDriveSureInspection(insp, reason) },
+            onCancel = { insp, reason -> viewModel.cancelDriveSureInspection(insp, reason) },
+            onSaveDraft = { insp, name, creds, items, photos ->
+                viewModel.saveDriveSureChecklistDraft(insp, name, creds, items, photos)
+            },
+            onFinalize = { insp, name, creds, items, photos, ack ->
+                viewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+            }
         )
     }
 

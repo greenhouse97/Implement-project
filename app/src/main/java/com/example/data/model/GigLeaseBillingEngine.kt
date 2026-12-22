@@ -2,6 +2,9 @@ package com.example.data.model
 
 import androidx.annotation.Keep
 import com.google.firebase.firestore.IgnoreExtraProperties
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 
@@ -55,11 +58,32 @@ enum class PaperMailStatus(val key: String, val label: String) {
     MAILED("MAILED", "Mailed via USPS"),
     DELIVERED("DELIVERED", "Delivered");
 
+    fun nextSimulatedStatus(): PaperMailStatus = when (this) {
+        NOT_REQUESTED -> QUEUED
+        QUEUED -> MAILED
+        MAILED -> DELIVERED
+        DELIVERED -> QUEUED
+    }
+
+    fun stepIndex(): Int = when (this) {
+        NOT_REQUESTED -> 0
+        QUEUED -> 1
+        MAILED -> 2
+        DELIVERED -> 3
+    }
+
     companion object {
         fun fromKey(raw: String?): PaperMailStatus =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: NOT_REQUESTED
     }
 }
+
+data class BillingReminderConfig(
+    val dailyAchCutoffEnabled: Boolean = true,
+    val dueDateReminderEnabled: Boolean = true,
+    val cutoffReminderHour: Int = 12,
+    val cutoffReminderMinute: Int = 0
+)
 
 enum class BillItemVisualStatus(val label: String) {
     PAID_IN_FULL("Paid in Full"),
@@ -80,6 +104,19 @@ data class MailingTrackingRecord(
     val recipientAddress: String,
     val updatedIso: String,
     val channelNote: String
+)
+
+data class UspsTrackingMilestoneEvent(
+    val status: PaperMailStatus,
+    val title: String,
+    val detail: String,
+    val facilityLabel: String,
+    val dayOffsetLabel: String,
+    val postmarkTimestamp: String,
+    val sortingFacilityNote: String,
+    val processingCode: String,
+    val isCompleted: Boolean,
+    val isCurrent: Boolean
 )
 
 /**
@@ -692,5 +729,194 @@ object GigLeaseBillingEngine {
             )
         }
         return records
+    }
+
+    /**
+     * Computes the next local bank-cutoff reminder timestamp (default 12:00 PM local time,
+     * 2 hours ahead of the 2:00 PM daily ACH return cutoff window).
+     */
+    fun nextAchCutoffReminderMillis(
+        nowMillis: Long = System.currentTimeMillis(),
+        hourOfDay: Int = 12,
+        minute: Int = 0
+    ): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, minute.coerceIn(0, 59))
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        if (cal.timeInMillis <= nowMillis) {
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
+    }
+
+    /**
+     * Computes the reminder timestamp 24 hours before the next due date (either chosen
+     * firstDueDateIso or the next scheduled cycle 7 days out if no future first due date is set).
+     */
+    fun nextDueDateReminderMillis(
+        application: GigLeaseApplication,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val targetDueCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val parsedFirstDue = runCatching {
+            if (application.firstDueDateIso.isNotBlank()) {
+                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                fmt.parse(application.firstDueDateIso.trim())
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        if (parsedFirstDue != null && application.leasePaymentLogs.isEmpty()) {
+            targetDueCal.time = parsedFirstDue
+            targetDueCal.set(Calendar.HOUR_OF_DAY, 9)
+            targetDueCal.set(Calendar.MINUTE, 0)
+            targetDueCal.set(Calendar.SECOND, 0)
+            targetDueCal.set(Calendar.MILLISECOND, 0)
+        } else {
+            val cycleDays = if (application.effectivePlan() == GigLeasePlanType.OWNERSHIP_PAY_AS_YOU_EARN) 1 else 7
+            targetDueCal.add(Calendar.DAY_OF_YEAR, cycleDays)
+            targetDueCal.set(Calendar.HOUR_OF_DAY, 9)
+            targetDueCal.set(Calendar.MINUTE, 0)
+            targetDueCal.set(Calendar.SECOND, 0)
+            targetDueCal.set(Calendar.MILLISECOND, 0)
+        }
+        val remindAt = targetDueCal.timeInMillis - 24L * 60L * 60L * 1000L
+        return if (remindAt > nowMillis) remindAt else nowMillis + 60L * 60L * 1000L
+    }
+
+    fun buildAchCutoffReminderPayload(application: GigLeaseApplication): Pair<String, String> {
+        val nf = NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
+        val vehicle = application.vehicleTitle.ifBlank { "Rent-to-Own Vehicle" }
+        val flagged = application.achExceptionItems.filter {
+            AchExceptionStatus.fromKey(it.status) == AchExceptionStatus.FLAGGED
+        }
+        return if (flagged.isNotEmpty()) {
+            val first = flagged.first()
+            val suffix = if (first.accountLast4.isNotBlank()) " ..${first.accountLast4}" else ""
+            val title = "ACH Cutoff Action Needed (${flagged.size}) · $vehicle"
+            val body = "${first.institutionLabel}$suffix (${nf.format(first.amountUsd)}) expires at ${first.cutoffWindowLabel}. Switch Return to Pay or roll to next bill."
+            title to body
+        } else {
+            val summary = calculateBillSummary(application)
+            val title = "Daily ACH Cutoff Check · $vehicle"
+            val body = "No flagged ACH items today. Next due bill is ${nf.format(summary.nextDueBillUsd)} (${summary.nextDueDateLabel})."
+            title to body
+        }
+    }
+
+    fun estimatedUspsDeliveryLabel(prefs: PaperMailPreferences): String {
+        val destination = listOf(prefs.city.trim(), prefs.stateCode.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+            .ifBlank { "your mailing address" }
+        return when (prefs.status) {
+            PaperMailStatus.NOT_REQUESTED ->
+                "Ready to simulate ${prefs.scope.label.lowercase(Locale.US)} mailings"
+            PaperMailStatus.QUEUED ->
+                "Preparing ${prefs.scope.label} · Est. USPS delivery in 3–5 business days"
+            PaperMailStatus.MAILED ->
+                "In transit to $destination · Est. delivery in 1–2 business days"
+            PaperMailStatus.DELIVERED ->
+                "Delivered to mailbox at $destination"
+        }
+    }
+
+    fun buildUspsTimelineEvents(prefs: PaperMailPreferences): List<UspsTrackingMilestoneEvent> {
+        val activeIndex = prefs.status.stepIndex()
+        val cityState = listOf(prefs.city.trim(), prefs.stateCode.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(", ")
+        val destination = cityState.ifBlank { "recipient address" }
+        val zipDisplay = prefs.zipCode.filter(Char::isDigit).take(5).ifBlank { "00000" }
+        val scopeLabel = prefs.scope.label
+        val refLabel = prefs.trackingRef.ifBlank { "USPS-SIM" }
+        val baseDate = prefs.updatedIso.ifBlank { GigLeasePickupPaymentEngine.todayIsoDate() }
+
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val displayFormat = SimpleDateFormat("MMM d, yyyy", Locale.US)
+        val baseParsed = runCatching { dateFormat.parse(baseDate) }.getOrNull()
+        fun formattedDatePlusDays(days: Int): String {
+            if (baseParsed == null) return baseDate
+            val cal = Calendar.getInstance().apply {
+                time = baseParsed
+                add(Calendar.DAY_OF_YEAR, days)
+            }
+            return displayFormat.format(cal.time)
+        }
+
+        val stateCode = prefs.stateCode.trim().uppercase(Locale.US).ifBlank { "US" }
+        val d0 = formattedDatePlusDays(0)
+        val d1 = formattedDatePlusDays(1)
+        val d4 = formattedDatePlusDays(4)
+
+        return listOf(
+            UspsTrackingMilestoneEvent(
+                status = PaperMailStatus.NOT_REQUESTED,
+                title = "Mailing Draft Ready",
+                detail = "Select Paper Bills, Legal Notices, or Both and tap Simulate Next or any step above.",
+                facilityLabel = "Local Preferences",
+                dayOffsetLabel = baseDate,
+                postmarkTimestamp = "$d0 · Draft saved locally (no postmark yet)",
+                sortingFacilityNote = "Pending dispatch confirmation for $scopeLabel to $destination $zipDisplay. No physical envelope has been tendered to USPS.",
+                processingCode = "PREP-LOCAL",
+                isCompleted = 0 < activeIndex,
+                isCurrent = 0 == activeIndex
+            ),
+            UspsTrackingMilestoneEvent(
+                status = PaperMailStatus.QUEUED,
+                title = "Print & Envelope Queued",
+                detail = "$scopeLabel packet ($refLabel) staged for USPS First-Class Mail batch printing.",
+                facilityLabel = "Regional Print Hub",
+                dayOffsetLabel = "$baseDate · Day 0",
+                postmarkTimestamp = "$d0 · 4:15 PM EST · Digital meter pre-postmark",
+                sortingFacilityNote = "Intelligent Mail Barcode (IMb) applied for $scopeLabel batch. Verified recipient ZIP $zipDisplay and placed in outgoing First-Class tray for morning courier handoff.",
+                processingCode = "IMB-STAGED",
+                isCompleted = 1 < activeIndex,
+                isCurrent = 1 == activeIndex
+            ),
+            UspsTrackingMilestoneEvent(
+                status = PaperMailStatus.MAILED,
+                title = "Accepted & In Transit",
+                detail = "Scanned at USPS origin sorting center and en route to $destination.",
+                facilityLabel = "USPS $stateCode Origin P&DC",
+                dayOffsetLabel = "Est. +1–2 days",
+                postmarkTimestamp = "$d1 · 10:42 AM EST · Postmarked",
+                sortingFacilityNote = "Passed high-speed optical sorting at $stateCode Processing & Distribution Center. Routed into sealed SCF container destined for ZIP $zipDisplay ($destination).",
+                processingCode = "USPS-ORG-$stateCode",
+                isCompleted = 2 < activeIndex,
+                isCurrent = 2 == activeIndex
+            ),
+            UspsTrackingMilestoneEvent(
+                status = PaperMailStatus.DELIVERED,
+                title = "Delivered to Mailbox",
+                detail = "Simulated delivery confirmed for $scopeLabel at $destination.",
+                facilityLabel = "Local Post Office · $zipDisplay",
+                dayOffsetLabel = "Est. +3–5 days",
+                postmarkTimestamp = "$d4 · 2:18 PM EST · Final delivery scan",
+                sortingFacilityNote = "Carrier sequence verified at local delivery unit ($zipDisplay). Simulated final scan logged at mailbox for $scopeLabel packet ($refLabel).",
+                processingCode = "DLV-MBX-$zipDisplay",
+                isCompleted = 3 < activeIndex,
+                isCurrent = 3 == activeIndex
+            )
+        )
+    }
+
+    fun buildDueDateReminderPayload(application: GigLeaseApplication): Pair<String, String> {
+        val nf = NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
+        val vehicle = application.vehicleTitle.ifBlank { "Rent-to-Own Vehicle" }
+        val summary = calculateBillSummary(application)
+        val shortfallPart = if (summary.carriedShortfallUsd > 0L) {
+            " (includes ${nf.format(summary.carriedShortfallUsd)} carried shortfall)"
+        } else {
+            ""
+        }
+        val title = "Payment Due Reminder · ${nf.format(summary.nextDueBillUsd)}"
+        val body = "$vehicle: ${summary.nextDueDateLabel} · Next due ${nf.format(summary.nextDueBillUsd)}$shortfallPart. Pay any amount anytime or declare shortfall."
+        return title to body
     }
 }

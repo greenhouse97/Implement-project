@@ -27,6 +27,7 @@ data class UserProfile(
     val notifySavedSearches: Boolean = true,
     val verifiedSeller: Boolean = false,
     val verifiedAt: Timestamp? = null,
+    val trueCostAssumptions: TrueCostAssumptionsRecord? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

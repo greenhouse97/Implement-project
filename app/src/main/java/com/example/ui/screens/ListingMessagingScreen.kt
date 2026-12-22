@@ -80,6 +80,9 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.ClosingRoom
 import com.example.data.model.Conversation
 import com.example.data.model.DeliveryMethod
+import com.example.data.model.DriveSureInspection
+import com.example.data.model.InspectionChecklistItem
+import com.example.data.model.InspectionPhoto
 import com.example.data.model.InsuranceSummaryDocument
 import com.example.data.model.InsuranceSummaryDocumentCodec
 import com.example.data.model.JurisdictionRegistrationEngine
@@ -103,6 +106,8 @@ import com.example.ui.components.CarPhoto
 import com.example.ui.components.ClosingHandoffBannerCard
 import com.example.ui.components.ConfirmVehicleSaleDialog
 import com.example.ui.components.DigitalSaleCertificateDialog
+import com.example.ui.components.DriveSureInspectionBanner
+import com.example.ui.components.DriveSureInspectionSheet
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.EscrowDepositTrackerCard
 import com.example.ui.components.Formatters
@@ -202,6 +207,8 @@ fun ListingMessagingScreen(
     val myProxyBids by mainViewModel.myProxyBids.collectAsStateWithLifecycle()
     val closingRooms by mainViewModel.closingRooms.collectAsStateWithLifecycle()
     val closingRoomBusy by mainViewModel.closingRoomBusy.collectAsStateWithLifecycle()
+    val inspections by mainViewModel.inspections.collectAsStateWithLifecycle()
+    val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
 
     var listing by remember(listingId) { mutableStateOf<CarListing?>(mainViewModel.findListingById(listingId)) }
     var isLoadingListing by remember(listingId) { mutableStateOf(listing == null) }
@@ -307,6 +314,12 @@ fun ListingMessagingScreen(
             closingRooms.firstOrNull { it.effectiveRoomId() == id }
         } ?: closingRooms.firstOrNull { it.listingId == listingId }
     }
+    val matchingInspection = remember(inspections, listingId, mainViewModel.currentUserId) {
+        inspections.firstOrNull { insp ->
+            insp.listingId == listingId &&
+                (insp.sellerId == mainViewModel.currentUserId || insp.buyerId == mainViewModel.currentUserId)
+        }
+    }
     val allConversationsList = (conversationsState as? UiState.Success)?.data.orEmpty()
 
     ListingMessagingScaffold(
@@ -333,6 +346,29 @@ fun ListingMessagingScreen(
         closingRoom = matchingClosingRoom,
         closingRooms = closingRooms,
         closingRoomBusy = closingRoomBusy,
+        driveSureInspection = matchingInspection,
+        inspectionBusy = inspectionBusy,
+        onSubmitInspectionRequest = { dt, loc, msg ->
+            car?.let { targetCar ->
+                mainViewModel.requestDriveSureInspection(
+                    listing = targetCar,
+                    proposedDateTimeLabel = dt,
+                    proposedLocation = loc,
+                    buyerMessage = msg,
+                    closingRoomId = matchingClosingRoom?.effectiveRoomId()
+                )
+            }
+        },
+        onAcceptInspection = { insp, note -> mainViewModel.acceptDriveSureInspection(insp, note) },
+        onCounterInspection = { insp, dt, loc, note -> mainViewModel.counterDriveSureInspection(insp, dt, loc, note) },
+        onDeclineInspection = { insp, reason -> mainViewModel.declineDriveSureInspection(insp, reason) },
+        onCancelInspection = { insp, reason -> mainViewModel.cancelDriveSureInspection(insp, reason) },
+        onSaveInspectionDraft = { insp, name, creds, items, photos ->
+            mainViewModel.saveDriveSureChecklistDraft(insp, name, creds, items, photos)
+        },
+        onFinalizeInspection = { insp, name, creds, items, photos, ack ->
+            mainViewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+        },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
         activeConversations = allConversationsList,
@@ -567,6 +603,8 @@ fun ChatThreadScreen(
     val myProxyBids by mainViewModel.myProxyBids.collectAsStateWithLifecycle()
     val closingRooms by mainViewModel.closingRooms.collectAsStateWithLifecycle()
     val closingRoomBusy by mainViewModel.closingRoomBusy.collectAsStateWithLifecycle()
+    val inspections by mainViewModel.inspections.collectAsStateWithLifecycle()
+    val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
     val conversationsUi by mainViewModel.conversationsState.collectAsStateWithLifecycle()
 
     val conv = (convState as? UiState.Success)?.data
@@ -624,6 +662,13 @@ fun ChatThreadScreen(
             }
         }
     }
+    val matchingInspection = remember(inspections, conv?.listingId, conv?.buyerId, conv?.sellerId) {
+        val lId = conv?.listingId ?: return@remember null
+        inspections.firstOrNull { insp ->
+            insp.listingId == lId &&
+                (conv.buyerId.isBlank() || insp.buyerId == conv.buyerId)
+        }
+    }
     val allConversationsList = (conversationsUi as? UiState.Success)?.data.orEmpty()
 
     ListingMessagingScaffold(
@@ -650,6 +695,29 @@ fun ChatThreadScreen(
         closingRoom = matchingClosingRoom,
         closingRooms = closingRooms,
         closingRoomBusy = closingRoomBusy,
+        driveSureInspection = matchingInspection,
+        inspectionBusy = inspectionBusy,
+        onSubmitInspectionRequest = { dt, loc, msg ->
+            referencedListing?.let { targetCar ->
+                mainViewModel.requestDriveSureInspection(
+                    listing = targetCar,
+                    proposedDateTimeLabel = dt,
+                    proposedLocation = loc,
+                    buyerMessage = msg,
+                    closingRoomId = matchingClosingRoom?.effectiveRoomId()
+                )
+            }
+        },
+        onAcceptInspection = { insp, note -> mainViewModel.acceptDriveSureInspection(insp, note) },
+        onCounterInspection = { insp, dt, loc, note -> mainViewModel.counterDriveSureInspection(insp, dt, loc, note) },
+        onDeclineInspection = { insp, reason -> mainViewModel.declineDriveSureInspection(insp, reason) },
+        onCancelInspection = { insp, reason -> mainViewModel.cancelDriveSureInspection(insp, reason) },
+        onSaveInspectionDraft = { insp, name, creds, items, photos ->
+            mainViewModel.saveDriveSureChecklistDraft(insp, name, creds, items, photos)
+        },
+        onFinalizeInspection = { insp, name, creds, items, photos, ack ->
+            mainViewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+        },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
         activeConversations = allConversationsList,
@@ -857,6 +925,15 @@ private fun ListingMessagingScaffold(
     closingRoom: ClosingRoom? = null,
     closingRooms: List<ClosingRoom> = emptyList(),
     closingRoomBusy: Boolean = false,
+    driveSureInspection: DriveSureInspection? = null,
+    inspectionBusy: Boolean = false,
+    onSubmitInspectionRequest: (String, String, String) -> Unit = { _, _, _ -> },
+    onAcceptInspection: (DriveSureInspection, String) -> Unit = { _, _ -> },
+    onCounterInspection: (DriveSureInspection, String, String, String) -> Unit = { _, _, _, _ -> },
+    onDeclineInspection: (DriveSureInspection, String) -> Unit = { _, _ -> },
+    onCancelInspection: (DriveSureInspection, String) -> Unit = { _, _ -> },
+    onSaveInspectionDraft: (DriveSureInspection, String, String, List<InspectionChecklistItem>, List<InspectionPhoto>) -> Unit = { _, _, _, _, _ -> },
+    onFinalizeInspection: (DriveSureInspection, String, String, List<InspectionChecklistItem>, List<InspectionPhoto>, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     matchingAuction: VehicleAuction? = null,
     matchingProxyBid: AuctionProxyBid? = null,
     activeConversations: List<Conversation> = emptyList(),
@@ -882,6 +959,7 @@ private fun ListingMessagingScaffold(
     var showSaleCertificateDialog by remember { mutableStateOf(false) }
     var showGenerateFromSaleDialog by remember { mutableStateOf(false) }
     var showAuctionArena by remember { mutableStateOf(false) }
+    var showDriveSureSheet by remember { mutableStateOf(false) }
     var handoffClosingRoom by remember { mutableStateOf<ClosingRoom?>(null) }
     var previewInsuranceDoc by remember { mutableStateOf<InsuranceSummaryDocument?>(null) }
     val listState = rememberLazyListState()
@@ -1259,6 +1337,15 @@ private fun ListingMessagingScaffold(
                                 }
                             }
                         },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+
+                    val isInspectionOwner = listing?.sellerId == currentUserId || conversation?.sellerId == currentUserId
+                    DriveSureInspectionBanner(
+                        inspection = driveSureInspection,
+                        isOwner = isInspectionOwner,
+                        isListingActive = listing?.status == "active",
+                        onOpen = { showDriveSureSheet = true },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
 
@@ -1757,7 +1844,29 @@ private fun ListingMessagingScaffold(
             onSendSummaryToChat = { summary ->
                 onSendMessage(summary, null, false) { }
             },
+            driveSureInspection = driveSureInspection,
+            onOpenDriveSureInspection = { showDriveSureSheet = true },
             onDismiss = { handoffClosingRoom = null }
+        )
+    }
+
+    if (showDriveSureSheet) {
+        val sheetTitle = listing?.title ?: conversation?.listingTitle.orEmpty()
+        DriveSureInspectionSheet(
+            listing = listing,
+            vehicleTitle = sheetTitle,
+            currentUserId = currentUserId,
+            currentUserName = currentUserDisplayName,
+            inspection = driveSureInspection,
+            isBusy = inspectionBusy,
+            onDismiss = { showDriveSureSheet = false },
+            onSubmitRequest = onSubmitInspectionRequest,
+            onAccept = onAcceptInspection,
+            onCounterProposal = onCounterInspection,
+            onDecline = onDeclineInspection,
+            onCancel = onCancelInspection,
+            onSaveDraft = onSaveInspectionDraft,
+            onFinalize = onFinalizeInspection
         )
     }
 }

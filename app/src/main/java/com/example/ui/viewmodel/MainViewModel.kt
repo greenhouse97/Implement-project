@@ -33,6 +33,7 @@ import com.example.data.model.SellerVerificationUiState
 import com.example.data.model.TransitCoverageTier
 import com.example.data.model.TransitDuration
 import com.example.data.model.TransitInsurancePass
+import com.example.data.model.TrueCostAssumptions
 import com.example.data.model.UiState
 import com.example.data.model.UserProfile
 import com.example.data.model.VehicleSaleConfirmation
@@ -66,9 +67,20 @@ import com.example.data.model.InstallmentPromissoryNoteEngine
 import com.example.data.model.OutStateImportPrep
 import com.example.data.model.PaperMailPreferences
 import com.example.data.model.SellerTitlePrep
+import com.example.data.model.DriveSureInspection
+import com.example.data.model.DriveSureInspectionEngine
+import com.example.data.model.InspectionChecklistItem
+import com.example.data.model.InspectionPhoto
+import com.example.data.model.ListingDailyViewEvent
+import com.example.data.model.ListingPerformanceEngine
+import com.example.data.model.ListingSaveEvent
+import com.example.data.model.PerformanceTimeRange
+import com.example.data.model.SellerPerformanceDashboardData
 import com.example.data.repository.AuctionRepository
 import com.example.data.repository.ClosingRoomRepository
+import com.example.data.repository.DriveSureInspectionRepository
 import com.example.data.repository.GigLeaseApplicationRepository
+import com.example.data.repository.ListingPerformanceRepository
 import com.example.data.repository.ListingRepository
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
@@ -112,6 +124,13 @@ data class ListingWithDistance(
     val listing: CarListing,
     val distanceMiles: Double
 )
+
+sealed interface TrueCostSaveState {
+    data object Idle : TrueCostSaveState
+    data object Saving : TrueCostSaveState
+    data class Saved(val message: String) : TrueCostSaveState
+    data class Error(val message: String) : TrueCostSaveState
+}
 
 data class ExploreFilterState(
     val keyword: String = "",
@@ -247,7 +266,9 @@ class MainViewModel(
     private val sellerTitlePrepRepository: SellerTitlePrepRepository? = null,
     private val outStateImportPrepRepository: OutStateImportPrepRepository? = null,
     private val closingRoomRepository: ClosingRoomRepository? = null,
-    private val gigLeaseApplicationRepository: GigLeaseApplicationRepository? = null
+    private val gigLeaseApplicationRepository: GigLeaseApplicationRepository? = null,
+    private val inspectionRepository: DriveSureInspectionRepository? = null,
+    private val listingPerformanceRepository: ListingPerformanceRepository? = null
 ) : ViewModel() {
 
     private val _locationFilter = MutableStateFlow(LocationFilterState())
@@ -394,6 +415,65 @@ class MainViewModel(
             emit(null)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private val _trueCostPrefsRetry = MutableStateFlow(0)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val trueCostPrefsState: StateFlow<UiState<TrueCostAssumptions?>> = _trueCostPrefsRetry
+        .flatMapLatest {
+            profileRepository.observeTrueCostAssumptions(currentUserId)
+                .map<TrueCostAssumptions?, UiState<TrueCostAssumptions?>> { UiState.Success(it) }
+                .catch { error ->
+                    val cause = unwrapFirestoreError(error, "observeTrueCostAssumptions")
+                    val msg = cause.localizedMessage.orEmpty()
+                        .ifBlank { "Could not load saved cost assumptions." }
+                    emit(UiState.Error(msg))
+                }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    private val _trueCostSaveState = MutableStateFlow<TrueCostSaveState>(TrueCostSaveState.Idle)
+    val trueCostSaveState: StateFlow<TrueCostSaveState> = _trueCostSaveState.asStateFlow()
+
+    fun retryTrueCostAssumptions() {
+        _trueCostPrefsRetry.update { it + 1 }
+    }
+
+    fun clearTrueCostSaveState() {
+        _trueCostSaveState.value = TrueCostSaveState.Idle
+    }
+
+    fun saveTrueCostAssumptions(assumptions: TrueCostAssumptions) {
+        viewModelScope.launch {
+            _trueCostSaveState.value = TrueCostSaveState.Saving
+            val result = profileRepository.saveTrueCostAssumptions(currentUserId, assumptions)
+            result.onSuccess {
+                _trueCostSaveState.value = TrueCostSaveState.Saved("Saved assumptions to your profile")
+                _actionMessage.value = "Saved True-Cost assumptions"
+            }.onFailure { err ->
+                val msg = err.localizedMessage.orEmpty()
+                    .ifBlank { "Could not save assumptions. Please try again." }
+                _trueCostSaveState.value = TrueCostSaveState.Error(msg)
+                _actionMessage.value = msg
+            }
+        }
+    }
+
+    fun resetSavedTrueCostAssumptions() {
+        viewModelScope.launch {
+            _trueCostSaveState.value = TrueCostSaveState.Saving
+            val result = profileRepository.resetTrueCostAssumptions(currentUserId)
+            result.onSuccess {
+                _trueCostSaveState.value = TrueCostSaveState.Saved("Cleared saved assumptions")
+                _actionMessage.value = "Reset saved True-Cost assumptions"
+            }.onFailure { err ->
+                val msg = err.localizedMessage.orEmpty()
+                    .ifBlank { "Could not clear saved assumptions. Please try again." }
+                _trueCostSaveState.value = TrueCostSaveState.Error(msg)
+                _actionMessage.value = msg
+            }
+        }
+    }
 
     private val activeListingsPaginator = PaginatedCollectionState(
         key = { it.id },
@@ -588,6 +668,80 @@ class MainViewModel(
     val closingRooms: StateFlow<List<ClosingRoom>> = closingRoomsState
         .map { (it as? UiState.Success)?.data.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _inspectionActionBusy = MutableStateFlow(false)
+    val inspectionActionBusy: StateFlow<Boolean> = _inspectionActionBusy.asStateFlow()
+
+    val inspectionsState: StateFlow<UiState<List<DriveSureInspection>>> =
+        (inspectionRepository?.observeMyInspections(currentUserId) ?: flowOf(emptyList()))
+            .toUiState("Failed to load DriveSure inspections")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val inspections: StateFlow<List<DriveSureInspection>> = inspectionsState
+        .map { (it as? UiState.Success)?.data.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _performanceTimeRange = MutableStateFlow(PerformanceTimeRange.SEVEN_DAYS)
+    val performanceTimeRange: StateFlow<PerformanceTimeRange> = _performanceTimeRange.asStateFlow()
+
+    private val _performanceRefreshTick = MutableStateFlow(0)
+
+    fun selectPerformanceTimeRange(range: PerformanceTimeRange) {
+        _performanceTimeRange.value = range
+    }
+
+    fun retryListingPerformance() {
+        _performanceRefreshTick.update { it + 1 }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val listingPerformanceViewsState: StateFlow<UiState<List<ListingDailyViewEvent>>> =
+        _performanceRefreshTick
+            .flatMapLatest {
+                (listingPerformanceRepository?.observeSellerViews(currentUserId) ?: flowOf(emptyList()))
+                    .toUiState("Failed to load listing views")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val listingPerformanceSavesState: StateFlow<UiState<List<ListingSaveEvent>>> =
+        _performanceRefreshTick
+            .flatMapLatest {
+                (listingPerformanceRepository?.observeSellerSaves(currentUserId) ?: flowOf(emptyList()))
+                    .toUiState("Failed to load listing saves")
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val listingPerformanceDashboardState: StateFlow<UiState<SellerPerformanceDashboardData>> = combine(
+        myListingsState,
+        conversationsState,
+        listingPerformanceViewsState,
+        listingPerformanceSavesState,
+        _performanceTimeRange
+    ) { myListingsUi, convsUi, viewsUi, savesUi, range ->
+        when {
+            myListingsUi is UiState.Error -> UiState.Error(myListingsUi.message)
+            viewsUi is UiState.Error -> UiState.Error(viewsUi.message)
+            savesUi is UiState.Error -> UiState.Error(savesUi.message)
+            convsUi is UiState.Error -> UiState.Error(convsUi.message)
+            myListingsUi is UiState.Success &&
+                viewsUi is UiState.Success &&
+                savesUi is UiState.Success &&
+                convsUi is UiState.Success -> {
+                UiState.Success(
+                    ListingPerformanceEngine.aggregateDashboard(
+                        sellerId = currentUserId,
+                        myListings = myListingsUi.data,
+                        viewEvents = viewsUi.data,
+                        saveEvents = savesUi.data,
+                        conversations = convsUi.data,
+                        timeRange = range
+                    )
+                )
+            }
+            else -> UiState.Loading
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     private val _gigLeaseRefreshTick = MutableStateFlow(0)
     private var lastObservedGigLeaseStatuses: Map<String, GigLeaseApplicationStatus>? = null
@@ -1458,6 +1612,7 @@ class MainViewModel(
     fun recordCarViewed(listing: CarListing) {
         viewModelScope.launch {
             profileRepository.recordHistoryView(currentUserId, listing)
+            listingPerformanceRepository?.recordUniqueDailyView(listing)
         }
     }
 
@@ -2910,6 +3065,249 @@ class MainViewModel(
     fun toggleTitleDeadlineDone(prep: SellerTitlePrep, deadlineId: String) {
         val updated = com.example.data.model.TitleDeadlineEngine.toggleDeadline(prep, deadlineId)
         saveSellerTitlePrep(updated, successMessage = "Deadline updated")
+    }
+
+    // --- DriveSure Pre-Purchase Vehicle Inspections ---
+
+    private fun currentUserDisplayName(): String =
+        userProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "User"
+
+    fun requestDriveSureInspection(
+        listing: CarListing,
+        proposedDateTimeLabel: String,
+        proposedLocation: String,
+        buyerMessage: String,
+        closingRoomId: String? = null,
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository
+        if (repo == null) {
+            val err = IllegalStateException("Inspection sync is unavailable right now.")
+            _actionMessage.value = err.message
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        val validationError = DriveSureInspectionEngine.validateRequestInput(
+            proposedDateTimeLabel = proposedDateTimeLabel,
+            proposedLocation = proposedLocation
+        )
+        if (validationError != null) {
+            _actionMessage.value = validationError
+            onComplete?.invoke(Result.failure(IllegalArgumentException(validationError)))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val newReq = DriveSureInspectionEngine.buildNewRequest(
+                listing = listing,
+                buyerId = currentUserId,
+                buyerName = currentUserDisplayName(),
+                proposedDateTimeLabel = proposedDateTimeLabel,
+                proposedLocation = proposedLocation,
+                buyerMessage = buyerMessage,
+                closingRoomId = closingRoomId
+            )
+            val result = repo.createRequest(newReq)
+            result
+                .onSuccess { _actionMessage.value = "Inspection request sent to seller." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not submit inspection request." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun acceptDriveSureInspection(
+        inspection: DriveSureInspection,
+        note: String = "",
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyAccept(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            note = note
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not accept inspection time."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.acceptProposal(updated)
+            result
+                .onSuccess { _actionMessage.value = "Inspection time accepted." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not accept inspection time." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun counterDriveSureInspection(
+        inspection: DriveSureInspection,
+        proposedDateTimeLabel: String,
+        proposedLocation: String,
+        note: String,
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyCounterProposal(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            proposedDateTimeLabel = proposedDateTimeLabel,
+            proposedLocation = proposedLocation,
+            note = note
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not propose a different time."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.counterProposal(updated)
+            result
+                .onSuccess { _actionMessage.value = "Updated inspection time proposed." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not propose a different time." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun declineDriveSureInspection(
+        inspection: DriveSureInspection,
+        reason: String,
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyDecline(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            reason = reason
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not decline request."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.declineOrCancel(updated)
+            result
+                .onSuccess { _actionMessage.value = "Inspection request declined." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not decline request." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun cancelDriveSureInspection(
+        inspection: DriveSureInspection,
+        reason: String = "",
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyCancel(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            reason = reason
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not cancel request."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.declineOrCancel(updated)
+            result
+                .onSuccess { _actionMessage.value = "Inspection request cancelled." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not cancel request." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun saveDriveSureChecklistDraft(
+        inspection: DriveSureInspection,
+        inspectorName: String,
+        inspectorCredentials: String,
+        checklistItems: List<InspectionChecklistItem>,
+        photos: List<InspectionPhoto>,
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyChecklistDraft(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            inspectorName = inspectorName,
+            inspectorCredentials = inspectorCredentials,
+            checklistItems = checklistItems,
+            photos = photos
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not save checklist draft."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.saveChecklistDraft(updated)
+            result
+                .onSuccess { _actionMessage.value = "Inspection draft saved." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not save checklist draft." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun finalizeDriveSureInspection(
+        inspection: DriveSureInspection,
+        inspectorName: String,
+        inspectorCredentials: String,
+        checklistItems: List<InspectionChecklistItem>,
+        photos: List<InspectionPhoto>,
+        disclaimerAcknowledged: Boolean,
+        onComplete: ((Result<DriveSureInspection>) -> Unit)? = null
+    ) {
+        val repo = inspectionRepository ?: return
+        val updatedResult = DriveSureInspectionEngine.applyFinalize(
+            current = inspection,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            inspectorName = inspectorName,
+            inspectorCredentials = inspectorCredentials,
+            checklistItems = checklistItems,
+            photos = photos,
+            disclaimerAcknowledged = disclaimerAcknowledged
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not finalize inspection report."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _inspectionActionBusy.value = true
+            val result = repo.finalizeReport(updated)
+            result
+                .onSuccess { _actionMessage.value = "DriveSure Inspection report finalized." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not finalize inspection report." }
+            _inspectionActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun linkInspectionToClosingRoom(inspection: DriveSureInspection, closingRoomId: String) {
+        val repo = inspectionRepository ?: return
+        if (inspection.closingRoomId == closingRoomId || inspection.statusEnum().isTerminal) return
+        viewModelScope.launch {
+            repo.linkClosingRoom(inspection.effectiveId(), closingRoomId)
+        }
     }
 
     private fun <T> Flow<T>.toUiState(fallbackError: String): Flow<UiState<T>> =

@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,14 +32,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -63,10 +68,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AchExceptionStatus
 import com.example.data.model.GigLeaseApplication
 import com.example.data.model.GigLeaseApplicationStatus
+import com.example.data.model.GigLeaseBillingEngine
+import com.example.data.model.GigLeasePickupPaymentEngine
 import com.example.data.model.GigLeaseTimelineTone
 import com.example.data.model.GigLeaseTrackingEngine
+import com.example.data.model.PaperMailStatus
 import com.example.data.model.UiState
 import com.example.ui.theme.AmberSecondary
 import com.example.ui.theme.AmberSecondaryContainer
@@ -79,6 +88,8 @@ import com.example.ui.theme.EmeraldTertiaryContainer
 import com.example.ui.theme.EmeraldTertiaryOnContainer
 import com.example.ui.theme.PlusJakartaSansFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
+import java.text.NumberFormat
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -589,4 +600,220 @@ internal fun AnimatedExpandChevron(
         )
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HomeGigLeaseShortcutCard(
+    applications: List<GigLeaseApplication>,
+    onOpenPickupPayments: (GigLeaseApplication, PickupPaymentTab) -> Unit,
+    onOpenTracker: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val approvedApp = remember(applications) {
+        applications.firstOrNull { it.effectiveStatus() == GigLeaseApplicationStatus.APPROVED }
+    }
+    val topApp = remember(applications) {
+        GigLeaseTrackingEngine.topPriorityApplication(applications)
+    }
+    if (approvedApp == null && topApp == null) return
+
+    val nf = remember { NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 } }
+    val targetApp = approvedApp ?: topApp ?: return
+    val flaggedAchCount = remember(targetApp.achExceptionItems) {
+        targetApp.achExceptionItems.count {
+            AchExceptionStatus.fromKey(it.status) == AchExceptionStatus.FLAGGED
+        }
+    }
+    val billSummary = remember(targetApp) {
+        GigLeaseBillingEngine.calculateBillSummary(targetApp)
+    }
+    val mailStatus = remember(targetApp.paperMailStatus) {
+        PaperMailStatus.fromKey(targetApp.paperMailStatus)
+    }
+    val checklistProgress = remember(targetApp.pickupChecklistIds) {
+        GigLeasePickupPaymentEngine.checklistProgress(targetApp.pickupChecklistIds.toSet())
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home_gig_lease_shortcut_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (flaggedAchCount > 0) AmberSecondary.copy(alpha = 0.55f)
+            else EmeraldTertiary.copy(alpha = 0.38f)
+        ),
+        tonalElevation = 1.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        if (approvedApp != null) {
+                            onOpenPickupPayments(approvedApp, PickupPaymentTab.PAYMENTS)
+                        } else {
+                            onOpenTracker()
+                        }
+                    }
+                    .testTag("home_gig_lease_header_shortcut"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (flaggedAchCount > 0) AmberSecondaryContainer else EmeraldTertiaryContainer
+                    ) {
+                        Icon(
+                            imageVector = if (flaggedAchCount > 0) Icons.Rounded.WarningAmber else Icons.Rounded.Payments,
+                            contentDescription = null,
+                            tint = if (flaggedAchCount > 0) AmberSecondary else EmeraldTertiary,
+                            modifier = Modifier
+                                .padding(8.dp)
+                                .size(20.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (approvedApp != null) "Rent-to-Own Payments" else "Rent-to-Own Application",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = targetApp.vehicleTitle.ifBlank { "Active Rent-to-Own Plan" },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = PlusJakartaSansFontFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (approvedApp != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (flaggedAchCount > 0) AmberSecondaryContainer else EmeraldTertiaryContainer
+                    ) {
+                        Text(
+                            text = if (flaggedAchCount > 0) "$flaggedAchCount ACH Cutoff" else "Next ${nf.format(billSummary.nextDueBillUsd)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (flaggedAchCount > 0) AmberSecondaryOnContainer else EmeraldTertiaryOnContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("home_gig_lease_badge")
+                        )
+                    }
+                } else {
+                    CountPill(
+                        label = GigLeaseTrackingEngine.buildTimeline(targetApp).headline,
+                        bg = CobaltContainer,
+                        fg = CobaltOnContainer
+                    )
+                }
+            }
+
+            if (approvedApp != null) {
+                Text(
+                    text = buildString {
+                        append("${billSummary.nextDueDateLabel} · Next due ${nf.format(billSummary.nextDueBillUsd)}")
+                        if (billSummary.carriedShortfallUsd > 0L) {
+                            append(" (${nf.format(billSummary.carriedShortfallUsd)} carried)")
+                        }
+                        if (mailStatus != PaperMailStatus.NOT_REQUESTED && approvedApp.paperMailTrackingRef.isNotBlank()) {
+                            append(" · USPS ${mailStatus.label} (${approvedApp.paperMailTrackingRef})")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = PlusJakartaSansFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("home_gig_lease_summary_text")
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Button(
+                        onClick = { onOpenPickupPayments(approvedApp, PickupPaymentTab.PAYMENTS) },
+                        colors = ButtonDefaults.buttonColors(containerColor = CobaltPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_gig_lease_open_payments_button")
+                    ) {
+                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Payments & ACH")
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenPickupPayments(approvedApp, PickupPaymentTab.STATEMENTS_MAIL) },
+                        border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_gig_lease_open_pdf_button")
+                    ) {
+                        Icon(Icons.Rounded.Description, contentDescription = null, tint = CobaltPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        val mailHint = when (mailStatus) {
+                            PaperMailStatus.QUEUED -> "Mail · Queued"
+                            PaperMailStatus.MAILED -> "Mail · Mailed"
+                            PaperMailStatus.DELIVERED -> "Mail · Delivered"
+                            PaperMailStatus.NOT_REQUESTED -> "Mail & PDF"
+                        }
+                        Text(mailHint, color = CobaltPrimary, maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = { onOpenPickupPayments(approvedApp, PickupPaymentTab.PICKUP_PLAN) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_gig_lease_open_pickup_button")
+                    ) {
+                        Icon(Icons.Rounded.LocalShipping, contentDescription = null, tint = EmeraldTertiary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Pickup ${checklistProgress.completedCount}/${checklistProgress.totalCount}",
+                            color = EmeraldTertiary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onOpenTracker,
+                    border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("home_gig_lease_open_tracker_button")
+                ) {
+                    Icon(Icons.Rounded.TrackChanges, contentDescription = null, tint = CobaltPrimary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Rent-to-Own Tracker", color = CobaltPrimary)
+                }
+            }
+        }
+    }
+}
+
 

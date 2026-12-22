@@ -119,6 +119,7 @@ import com.example.data.model.ClosingWizardProgressCalculator
 import com.example.data.model.CoSignerApprovalRecord
 import com.example.data.model.CoSignerRole
 import com.example.data.model.Conversation
+import com.example.data.model.DriveSureInspection
 import com.example.data.model.ElectronicApprovalStatus
 import com.example.data.model.NoteSignatureSnapshot
 import com.example.data.model.NotaryExecutionMode
@@ -153,6 +154,8 @@ fun TitleClosingWizardSheet(
     initialStep: Int = 0,
     onSaveClosingRoom: ((ClosingRoom, Boolean) -> Unit)? = null,
     onSendSummaryToChat: ((String) -> Unit)? = null,
+    driveSureInspection: DriveSureInspection? = null,
+    onOpenDriveSureInspection: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -952,6 +955,16 @@ fun TitleClosingWizardSheet(
                 prompt = coachPrompt,
                 onActionClick = { currentStep = coachPrompt.targetStage.index }
             )
+
+            if (driveSureInspection != null && onOpenDriveSureInspection != null) {
+                DriveSureInspectionBanner(
+                    inspection = driveSureInspection,
+                    isOwner = existingRoom?.sellerId == currentUserId,
+                    isListingActive = false,
+                    onOpen = onOpenDriveSureInspection,
+                    modifier = Modifier.testTag("closing_room_drivesure_banner")
+                )
+            }
 
             ClosingWizardProgressTracker(
                 progressSummary = progressSummary,

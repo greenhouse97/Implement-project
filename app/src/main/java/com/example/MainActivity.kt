@@ -60,7 +60,9 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.firebase.configureAppCheck
 import com.example.data.repository.ClosingRoomRepository
+import com.example.data.repository.DriveSureInspectionRepository
 import com.example.data.repository.GigLeaseApplicationRepository
+import com.example.data.repository.ListingPerformanceRepository
 import com.example.data.repository.ListingRepository
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
@@ -211,7 +213,9 @@ private fun AuthenticatedApp(currentUserId: String) {
                     sellerTitlePrepRepository = SellerTitlePrepRepository(db),
                     outStateImportPrepRepository = OutStateImportPrepRepository(db),
                     closingRoomRepository = ClosingRoomRepository(db),
-                    gigLeaseApplicationRepository = GigLeaseApplicationRepository(db)
+                    gigLeaseApplicationRepository = GigLeaseApplicationRepository(db),
+                    inspectionRepository = DriveSureInspectionRepository(db),
+                    listingPerformanceRepository = ListingPerformanceRepository(db)
                 )
             }
         }

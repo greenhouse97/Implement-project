@@ -15,6 +15,24 @@
         "notifySavedSearches": { "type": "boolean", "description": "Whether saved search alert notifications are enabled." },
         "verifiedSeller": { "type": "boolean", "description": "Whether seller completed driver's license verification." },
         "verifiedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when seller verification completed." },
+        "trueCostAssumptions": {
+          "type": "object",
+          "description": "Owner-only saved True-Cost Compare financing, budget, energy price, and buyer registration destination preferences.",
+          "properties": {
+            "downPaymentUsd": { "type": "integer" },
+            "loanTermMonths": { "type": "integer" },
+            "aprPercent": { "type": "number" },
+            "annualMiles": { "type": "integer" },
+            "fuelPricePerGallon": { "type": "number" },
+            "electricityPricePerKwh": { "type": "number" },
+            "monthlyInsuranceUsd": { "type": "number" },
+            "monthlyMaintenanceUsd": { "type": "number" },
+            "registrationStateCode": { "type": "string" },
+            "registrationCountyName": { "type": "string" },
+            "registrationCityName": { "type": "string" },
+            "savedAt": { "type": "string", "format": "date-time" }
+          }
+        },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of profile creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
       },
@@ -1021,6 +1039,79 @@
         "conditionalBgCheckAuthorized", "termsPrivacyCertified",
         "createdAt", "updatedAt"
       ]
+    },
+    "DriveSureInspection": {
+      "title": "DriveSureInspection",
+      "description": "Buyer-and-seller pre-purchase vehicle inspection request, scheduling history, guided 16-checkpoint checklist, optional compressed JPEG thumbnails, and finalized report.",
+      "type": "object",
+      "properties": {
+        "inspectionId": { "type": "string", "description": "Stable inspection document ID." },
+        "listingId": { "type": "string", "description": "Associated active vehicle listing ID." },
+        "vehicleTitle": { "type": "string", "description": "Snapshot vehicle title." },
+        "closingRoomId": { "type": "string", "description": "Optional linked Closing Room document ID." },
+        "buyerId": { "type": "string", "description": "Authenticated buyer UID." },
+        "buyerName": { "type": "string", "description": "Buyer display name." },
+        "sellerId": { "type": "string", "description": "Listing seller UID." },
+        "sellerName": { "type": "string", "description": "Seller display name." },
+        "participantIds": { "type": "array", "items": { "type": "string" }, "description": "Exact [buyerId, sellerId] array for participant-only isolation." },
+        "status": { "type": "string", "enum": ["REQUESTED", "COUNTER_PROPOSED", "ACCEPTED", "DECLINED", "CANCELLED", "REPORT_IN_PROGRESS", "COMPLETED"], "description": "Current inspection workflow status." },
+        "proposedDateTimeLabel": { "type": "string", "description": "Proposed inspection date and time label." },
+        "proposedLocation": { "type": "string", "description": "Proposed inspection location." },
+        "buyerMessage": { "type": "string", "description": "Optional buyer message submitted with the request." },
+        "responseNote": { "type": "string", "description": "Optional latest response or reason note." },
+        "lastProposalByUid": { "type": "string", "description": "UID of the party who submitted the most recent date/time proposal." },
+        "lastProposalByRole": { "type": "string", "enum": ["BUYER", "SELLER"], "description": "Role of the party who submitted the most recent proposal." },
+        "activityLog": { "type": "array", "description": "Bounded timestamped list of scheduling and report updates." },
+        "inspectorName": { "type": "string", "description": "Optional user-provided, unverified inspector name." },
+        "inspectorCredentials": { "type": "string", "description": "Optional user-provided, unverified inspector credentials or shop note." },
+        "checklistItems": { "type": "array", "description": "16 core inspection checkpoints across 5 grouped sections." },
+        "photos": { "type": "array", "description": "Up to 3 compressed JPEG thumbnail photos (Base64 <= 160 KB each)." },
+        "lastEditedByUid": { "type": "string", "description": "UID of the party who last updated the request or draft report." },
+        "lastEditedByName": { "type": "string", "description": "Display name of the party who last updated the record." },
+        "lastEditedByRole": { "type": "string", "enum": ["BUYER", "SELLER"], "description": "Role of the party who last updated the record." },
+        "finalizedByUid": { "type": "string", "description": "UID of the party who explicitly finalized the report." },
+        "finalizedByName": { "type": "string", "description": "Display name of the party who finalized the report." },
+        "finalizedByRole": { "type": "string", "enum": ["BUYER", "SELLER"], "description": "Role of the party who finalized the report." },
+        "finalizedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the report was explicitly finalized (FieldValue.serverTimestamp())." },
+        "disclaimerAcknowledged": { "type": "boolean", "description": "Whether the finalizing user acknowledged the non-guarantee disclaimer." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of request creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "inspectionId", "listingId", "vehicleTitle", "buyerId", "buyerName",
+        "sellerId", "sellerName", "participantIds", "status",
+        "proposedDateTimeLabel", "proposedLocation", "buyerMessage", "responseNote",
+        "lastProposalByUid", "lastProposalByRole", "activityLog",
+        "inspectorName", "inspectorCredentials", "checklistItems", "photos",
+        "lastEditedByUid", "lastEditedByName", "lastEditedByRole",
+        "disclaimerAcknowledged", "createdAt", "updatedAt"
+      ]
+    },
+    "ListingView": {
+      "title": "ListingView",
+      "description": "Minimal, privacy-conscious daily unique listing view record (no viewer PII or precise location; excludes listing owner).",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Active vehicle listing ID." },
+        "sellerId": { "type": "string", "description": "Listing owner Firebase Auth UID." },
+        "dayKey": { "type": "string", "description": "UTC date key in YYYY-MM-DD format." },
+        "epochDay": { "type": "integer", "description": "UTC days since Unix epoch." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the daily unique view was recorded." }
+      },
+      "required": ["listingId", "sellerId", "dayKey", "epochDay", "createdAt"]
+    },
+    "ListingSave": {
+      "title": "ListingSave",
+      "description": "Minimal, privacy-conscious buyer save record mirrored for seller listing performance metrics (no buyer PII or precise location; excludes listing owner).",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "description": "Saved active vehicle listing ID." },
+        "sellerId": { "type": "string", "description": "Listing owner Firebase Auth UID." },
+        "dayKey": { "type": "string", "description": "UTC date key in YYYY-MM-DD format." },
+        "epochDay": { "type": "integer", "description": "UTC days since Unix epoch." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the buyer saved the listing." }
+      },
+      "required": ["listingId", "sellerId", "dayKey", "epochDay", "createdAt"]
     }
   },
   "firestore": {
@@ -1084,6 +1175,14 @@
       "schema": { "$ref": "#/entities/VehicleServiceRecord" },
       "description": "Seller-attached vehicle service and maintenance history records."
     },
+    "/listingViews/{viewId}": {
+      "schema": { "$ref": "#/entities/ListingView" },
+      "description": "Seller-readable privacy-conscious daily unique listing view records."
+    },
+    "/listingSaves/{saveId}": {
+      "schema": { "$ref": "#/entities/ListingSave" },
+      "description": "Seller-readable privacy-conscious active save records mirrored from favorites."
+    },
     "/auctions/{auctionId}": {
       "schema": { "$ref": "#/entities/VehicleAuction" },
       "description": "Live vehicle auctions with bidding, RSVP check-in, and closing room handoff."
@@ -1115,6 +1214,10 @@
     "/closingRooms/{roomId}": {
       "schema": { "$ref": "#/entities/ClosingRoom" },
       "description": "Participant-scoped live synced vehicle closing rooms."
+    },
+    "/inspections/{inspectionId}": {
+      "schema": { "$ref": "#/entities/DriveSureInspection" },
+      "description": "Participant-scoped DriveSure independent pre-purchase vehicle inspection requests and completed reports."
     },
     "/videoCalls/{callId}": {
       "schema": { "$ref": "#/entities/VideoCallSession" },
