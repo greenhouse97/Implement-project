@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import com.example.data.firebase.OperationType
+import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.CarListing
 import com.example.data.model.DealDeskEngine
 import com.example.data.model.DealDeskStatus
@@ -18,6 +20,7 @@ import com.example.data.model.MarketplaceConstants
 import com.example.ui.components.DealDeskBannerCard
 import com.example.ui.components.DealDeskSheetBody
 import com.example.ui.theme.DriveLocalTheme
+import com.google.firebase.firestore.FirebaseFirestoreException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -506,5 +509,240 @@ class DealDeskTest {
         composeRule.onNodeWithText(DealDeskEngine.INFORMATIONAL_SUMMARY_DISCLAIMER).assertIsDisplayed()
         composeRule.onNodeWithText(DealDeskEngine.TITLE_CONTINGENCY_DISCLOSURE).assertIsDisplayed()
         composeRule.onNodeWithTag("deal_desk_title_cancel_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun endToEndBuyerSellerLifecycleTest() {
+        val t0 = baseNow
+
+        // Step 1: Buyer Bob submits initial offer v1 ($28,000, $3,000 deposit credited, $25,000 remaining, clean-title contingency on, 24h expiry)
+        val initialInput = draftInput(
+            price = 28_000L,
+            deposit = 3_000L,
+            cleanTitleContingency = true,
+            rollover = true,
+            expiresAt = t0 + 24L * 3600_000L
+        )
+        val v1 = DealDeskEngine.createInitialOffer(
+            listing = sampleListing,
+            buyerId = "buyer_bob",
+            buyerName = "Bob B.",
+            conversationId = "conv_1",
+            input = initialInput,
+            nowMillis = t0
+        ).getOrThrow()
+
+        assertEquals("PROPOSED", v1.status)
+        assertEquals(1, v1.currentVersionNumber)
+        assertEquals(28_000L, v1.proposedPriceUsd)
+        assertEquals(3_000L, v1.depositAmountUsd)
+        assertEquals(25_000L, v1.remainingBalanceUsd)
+        assertTrue(v1.cleanTitleContingency)
+        assertEquals(1, v1.versions.size)
+        assertEquals(1, v1.auditTrail.size)
+
+        // Step 2: Seller Alice counters with v2 ($29,500, $4,500 deposit credited, $25,000 remaining, 48h expiry)
+        val t1 = t0 + 3600_000L
+        val counterInput = draftInput(
+            price = 29_500L,
+            deposit = 4_500L,
+            cleanTitleContingency = true,
+            rollover = true,
+            expiresAt = t1 + 48L * 3600_000L,
+            notes = "Meet at 29.5k"
+        )
+        val v2 = DealDeskEngine.applyCounter(
+            current = v1,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            input = counterInput,
+            nowMillis = t1
+        ).getOrThrow()
+
+        assertEquals("COUNTERED", v2.status)
+        assertEquals(2, v2.currentVersionNumber)
+        assertEquals(29_500L, v2.proposedPriceUsd)
+        assertEquals(4_500L, v2.depositAmountUsd)
+        assertEquals(25_000L, v2.remainingBalanceUsd)
+        assertEquals(2, v2.versions.size)
+        assertEquals(2, v2.auditTrail.size)
+        assertEquals("seller_1", v2.lastActorUid)
+
+        // Step 3: Buyer Bob counters back with v3 ($29,000, $4,000 deposit credited, $25,000 remaining, 12h expiry)
+        val t2 = t1 + 3600_000L
+        val buyerCounterInput = draftInput(
+            price = 29_000L,
+            deposit = 4_000L,
+            cleanTitleContingency = true,
+            rollover = true,
+            expiresAt = t2 + 12L * 3600_000L,
+            notes = "Final offer 29k"
+        )
+        val v3 = DealDeskEngine.applyCounter(
+            current = v2,
+            actorUid = "buyer_bob",
+            actorName = "Bob B.",
+            input = buyerCounterInput,
+            nowMillis = t2
+        ).getOrThrow()
+
+        assertEquals(3, v3.currentVersionNumber)
+        assertEquals("buyer_bob", v3.lastActorUid)
+        assertEquals(3, v3.versions.size)
+        assertEquals(3, v3.auditTrail.size)
+
+        // Step 4: Verify expiration enforcement — after 13h, v3 cannot be accepted
+        val tExpired = t2 + 13L * 3600_000L
+        assertTrue(v3.expiredAt(tExpired))
+        assertFalse(DealDeskEngine.canAccept(v3, "seller_1", nowMillis = tExpired))
+        val expiredAcceptResult = DealDeskEngine.applyAccept(
+            current = v3,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            nowMillis = tExpired
+        )
+        assertTrue(expiredAcceptResult.isFailure)
+
+        // Step 5: Seller Alice accepts v3 before expiration (at t2 + 2h)
+        val tAccept = t2 + 2L * 3600_000L
+        assertTrue(DealDeskEngine.canAccept(v3, "seller_1", nowMillis = tAccept))
+        val accepted = DealDeskEngine.applyAccept(
+            current = v3,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            note = "Deal accepted! See you for pickup.",
+            nowMillis = tAccept
+        ).getOrThrow()
+
+        assertEquals("ACCEPTED", accepted.status)
+        assertEquals("seller_1", accepted.acceptedByUid)
+        assertEquals("Alice M.", accepted.acceptedByName)
+        assertEquals(4, accepted.auditTrail.size)
+
+        // Step 6: Verify accepted terms summary
+        val summary = DealDeskEngine.buildAcceptedTermsSummary(accepted)
+        assertNotNull(summary)
+        assertEquals(29_000L, summary!!.agreedPriceUsd)
+        assertEquals(4_000L, summary.creditedDepositUsd)
+        assertEquals(25_000L, summary.remainingBalanceUsd)
+        assertTrue(summary.cleanTitleContingency)
+        assertTrue(summary.informationalContractDisclaimer.contains("not a legally binding contract", ignoreCase = true))
+        assertTrue(summary.titleContingencyDisclosure.contains("Title verification is a stated contingency", ignoreCase = true))
+        assertTrue(summary.paymentHandlingDisclosure.contains("Payment and refund handling is not yet enabled", ignoreCase = true))
+
+        // Step 7: Title-contingency cancellation
+        val tCancel = tAccept + 3600_000L
+        assertTrue(DealDeskEngine.canCancelUnderTitleContingency(accepted, "buyer_bob"))
+        val cancelled = DealDeskEngine.applyCancelTitleContingency(
+            current = accepted,
+            actorUid = "buyer_bob",
+            actorName = "Bob B.",
+            reason = "State DMV database shows an active unreleased lien on the title.",
+            nowMillis = tCancel
+        ).getOrThrow()
+
+        assertEquals("CANCELLED_TITLE_CONTINGENCY", cancelled.status)
+        assertEquals("State DMV database shows an active unreleased lien on the title.", cancelled.cancellationReason)
+        assertEquals(5, cancelled.auditTrail.size)
+        assertEquals("CANCELLED_TITLE_CONTINGENCY", cancelled.auditTrail.last().actionType)
+
+        // Step 8: Verify cancelled terms summary reflects cancellation reason and disclaimers
+        val cancelledSummary = DealDeskEngine.buildAcceptedTermsSummary(cancelled)
+        assertNotNull(cancelledSummary)
+        assertEquals(DealDeskStatus.CANCELLED_TITLE_CONTINGENCY, cancelledSummary!!.status)
+        assertEquals("State DMV database shows an active unreleased lien on the title.", cancelledSummary.cancellationReason)
+    }
+
+    @Test
+    fun separateBuyerAndSellerAccountPerspectiveTest() {
+        val listing = sampleListing // sellerId = "seller_1"
+
+        // 1. Seller perspective on own listing:
+        // Owner cannot make offer on own listing
+        assertFalse(DealDeskEngine.canSubmitRevisedOffer(
+            DealDeskEngine.createInitialOffer(
+                listing = listing,
+                buyerId = "buyer_1",
+                buyerName = "Bob B.",
+                conversationId = "conv_1",
+                input = draftInput(),
+                nowMillis = baseNow
+            ).getOrThrow(),
+            actorUid = "seller_1"
+        ))
+
+        val offerV1 = DealDeskEngine.createInitialOffer(
+            listing = listing,
+            buyerId = "buyer_1",
+            buyerName = "Bob B.",
+            conversationId = "conv_1",
+            input = draftInput(price = 28_000L, deposit = 3_000L),
+            nowMillis = baseNow
+        ).getOrThrow()
+
+        // Buyer cannot accept own offer
+        assertFalse(DealDeskEngine.canAccept(offerV1, "buyer_1", nowMillis = baseNow + 1000L))
+        // Buyer can withdraw own offer
+        assertTrue(DealDeskEngine.canWithdraw(offerV1, "buyer_1"))
+        // Seller cannot withdraw buyer's offer
+        assertFalse(DealDeskEngine.canWithdraw(offerV1, "seller_1"))
+        // Seller can accept or counter buyer's offer
+        assertTrue(DealDeskEngine.canAccept(offerV1, "seller_1", nowMillis = baseNow + 1000L))
+        assertTrue(DealDeskEngine.canCounter(offerV1, "seller_1"))
+
+        // Seller counters with v2
+        val counterV2 = DealDeskEngine.applyCounter(
+            current = offerV1,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            input = draftInput(price = 29_000L, deposit = 4_000L),
+            nowMillis = baseNow + 2000L
+        ).getOrThrow()
+
+        // Now roles invert:
+        // Seller cannot accept own counter
+        assertFalse(DealDeskEngine.canAccept(counterV2, "seller_1", nowMillis = baseNow + 3000L))
+        // Seller can withdraw own counter
+        assertTrue(DealDeskEngine.canWithdraw(counterV2, "seller_1"))
+        // Buyer can accept or counter seller's counter
+        assertTrue(DealDeskEngine.canAccept(counterV2, "buyer_1", nowMillis = baseNow + 3000L))
+        assertTrue(DealDeskEngine.canCounter(counterV2, "buyer_1"))
+        // Buyer cannot withdraw seller's counter
+        assertFalse(DealDeskEngine.canWithdraw(counterV2, "buyer_1"))
+
+        // Buyer accepts v2
+        val accepted = DealDeskEngine.applyAccept(
+            current = counterV2,
+            actorUid = "buyer_1",
+            actorName = "Bob B.",
+            note = "Accepted!",
+            nowMillis = baseNow + 4000L
+        ).getOrThrow()
+
+        // Both buyer and seller see the identical accepted terms summary with identical disclosures
+        val summaryBuyer = DealDeskEngine.buildAcceptedTermsSummary(accepted)
+        assertNotNull(summaryBuyer)
+        assertEquals(summaryBuyer!!.informationalContractDisclaimer, DealDeskEngine.INFORMATIONAL_SUMMARY_DISCLAIMER)
+        assertEquals(summaryBuyer.paymentHandlingDisclosure, DealDeskEngine.PAYMENT_HANDLING_DISCLOSURE)
+        assertEquals(summaryBuyer.titleContingencyDisclosure, DealDeskEngine.TITLE_CONTINGENCY_DISCLOSURE)
+        assertEquals(25_000L, summaryBuyer.remainingBalanceUsd)
+        assertEquals(4_000L, summaryBuyer.creditedDepositUsd)
+    }
+
+    @Test
+    fun firestoreErrorHandlingFormatsStructuredJsonWithoutCrashing() {
+        val fakeException = FirebaseFirestoreException(
+            "PERMISSION_DENIED: Missing or insufficient permissions.",
+            FirebaseFirestoreException.Code.PERMISSION_DENIED
+        )
+        val jsonString = handleFirestoreError(
+            exception = fakeException,
+            operationType = OperationType.CREATE,
+            path = "dealDesks/listing_1_buyer_1"
+        )
+        val parsed = org.json.JSONObject(jsonString)
+        assertEquals("create", parsed.getString("operationType"))
+        assertEquals("dealDesks/listing_1_buyer_1", parsed.getString("path"))
+        assertTrue(parsed.getString("error").contains("PERMISSION_DENIED"))
     }
 }
