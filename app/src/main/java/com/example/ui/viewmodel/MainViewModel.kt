@@ -76,8 +76,12 @@ import com.example.data.model.ListingPerformanceEngine
 import com.example.data.model.ListingSaveEvent
 import com.example.data.model.PerformanceTimeRange
 import com.example.data.model.SellerPerformanceDashboardData
+import com.example.data.model.DealDeskEngine
+import com.example.data.model.DealDeskNegotiation
+import com.example.data.model.DealOfferDraftInput
 import com.example.data.repository.AuctionRepository
 import com.example.data.repository.ClosingRoomRepository
+import com.example.data.repository.DealDeskRepository
 import com.example.data.repository.DriveSureInspectionRepository
 import com.example.data.repository.GigLeaseApplicationRepository
 import com.example.data.repository.ListingPerformanceRepository
@@ -268,7 +272,8 @@ class MainViewModel(
     private val closingRoomRepository: ClosingRoomRepository? = null,
     private val gigLeaseApplicationRepository: GigLeaseApplicationRepository? = null,
     private val inspectionRepository: DriveSureInspectionRepository? = null,
-    private val listingPerformanceRepository: ListingPerformanceRepository? = null
+    private val listingPerformanceRepository: ListingPerformanceRepository? = null,
+    private val dealDeskRepository: DealDeskRepository? = null
 ) : ViewModel() {
 
     private val _locationFilter = MutableStateFlow(LocationFilterState())
@@ -678,6 +683,18 @@ class MainViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val inspections: StateFlow<List<DriveSureInspection>> = inspectionsState
+        .map { (it as? UiState.Success)?.data.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _dealDeskActionBusy = MutableStateFlow(false)
+    val dealDeskActionBusy: StateFlow<Boolean> = _dealDeskActionBusy.asStateFlow()
+
+    val dealDesksState: StateFlow<UiState<List<DealDeskNegotiation>>> =
+        (dealDeskRepository?.observeMyDealDesks(currentUserId) ?: flowOf(emptyList()))
+            .toUiState("Failed to load Deal Desk offers")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val dealDesks: StateFlow<List<DealDeskNegotiation>> = dealDesksState
         .map { (it as? UiState.Success)?.data.orEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -3307,6 +3324,204 @@ class MainViewModel(
         if (inspection.closingRoomId == closingRoomId || inspection.statusEnum().isTerminal) return
         viewModelScope.launch {
             repo.linkClosingRoom(inspection.effectiveId(), closingRoomId)
+        }
+    }
+
+    fun submitDealDeskOffer(
+        listing: CarListing,
+        conversationId: String,
+        input: DealOfferDraftInput,
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val createdResult = DealDeskEngine.createInitialOffer(
+            listing = listing,
+            buyerId = currentUserId,
+            buyerName = currentUserDisplayName(),
+            conversationId = conversationId,
+            input = input
+        )
+        val created = createdResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not submit Deal Desk offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.createOffer(created)
+            result
+                .onSuccess { _actionMessage.value = "Deal Desk offer submitted." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not submit Deal Desk offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun submitRevisedDealDeskOffer(
+        deal: DealDeskNegotiation,
+        input: DealOfferDraftInput,
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyRevisedOffer(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            input = input
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not submit revised offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.submitRevisedOffer(updated)
+            result
+                .onSuccess { _actionMessage.value = "Revised offer v${updated.currentVersionNumber} submitted." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not submit revised offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun counterDealDeskOffer(
+        deal: DealDeskNegotiation,
+        input: DealOfferDraftInput,
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyCounter(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            input = input
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not submit counter-offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.counterOffer(updated)
+            result
+                .onSuccess { _actionMessage.value = "Counter-offer v${updated.currentVersionNumber} sent." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not submit counter-offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun acceptDealDeskOffer(
+        deal: DealDeskNegotiation,
+        note: String = "",
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyAccept(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            note = note
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not accept offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.acceptOffer(updated)
+            result
+                .onSuccess { _actionMessage.value = "Offer accepted. Informational summary generated." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not accept offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun declineDealDeskOffer(
+        deal: DealDeskNegotiation,
+        reason: String = "",
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyDecline(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            reason = reason
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not decline offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.declineOrWithdraw(updated)
+            result
+                .onSuccess { _actionMessage.value = "Offer declined." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not decline offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun withdrawDealDeskOffer(
+        deal: DealDeskNegotiation,
+        reason: String = "",
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyWithdraw(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            reason = reason
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not withdraw offer."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.declineOrWithdraw(updated)
+            result
+                .onSuccess { _actionMessage.value = "Offer withdrawn." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not withdraw offer." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun cancelDealDeskTitleContingency(
+        deal: DealDeskNegotiation,
+        reason: String,
+        onComplete: ((Result<DealDeskNegotiation>) -> Unit)? = null
+    ) {
+        val repo = dealDeskRepository ?: return
+        val updatedResult = DealDeskEngine.applyCancelTitleContingency(
+            current = deal,
+            actorUid = currentUserId,
+            actorName = currentUserDisplayName(),
+            reason = reason
+        )
+        val updated = updatedResult.getOrElse { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not cancel under clean-title contingency."
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _dealDeskActionBusy.value = true
+            val result = repo.cancelUnderTitleContingency(updated)
+            result
+                .onSuccess { _actionMessage.value = "Terms cancelled under clean-title contingency." }
+                .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not cancel under clean-title contingency." }
+            _dealDeskActionBusy.value = false
+            onComplete?.invoke(result)
         }
     }
 

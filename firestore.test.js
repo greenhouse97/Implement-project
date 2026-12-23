@@ -3446,3 +3446,359 @@ test("Listing Performance views and saves enforce seller-only reads, owner exclu
   // Deleting non-existent own save ID cleanly succeeds (for pre-feature favorite cleanup batches)
   await assertSucceeds(bobDb.collection("listingSaves").doc(`legacy_car_${BOB_UID}`).delete());
 });
+
+test("Deal Desk enforces participant-only isolation, expiration checks, deposit math, audit trail, and status transitions", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(10000);
+  const nowMs = Date.now();
+  const futureExpiry = nowMs + 24 * 3600 * 1000;
+  const futurePickup = nowMs + 5 * 24 * 3600 * 1000;
+  const listingId = "deal_car_1";
+  const dealId = `${listingId}_${BOB_UID}`;
+  const convId = `${listingId}_${BOB_UID}`;
+
+  // Seed active listing owned by Alice
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(listingId).set(validListingPayload(ALICE_UID, { price: 30000 }))
+  );
+
+  const makeVersion = (ver, uid, name, role, price, deposit, expiryMs, rollover = true) => ({
+    versionNumber: ver,
+    submittedByUid: uid,
+    submittedByName: name,
+    submittedByRole: role,
+    proposedPriceUsd: price,
+    depositAmountUsd: deposit,
+    remainingBalanceUsd: price - deposit,
+    pickupDateEpochMs: futurePickup,
+    pickupDateLabel: "Dec 27, 2026",
+    cleanTitleContingency: true,
+    titleContingencyNote: "Must pass state DMV title check",
+    paymentPlanRolloverEnabled: rollover,
+    cadence: "Monthly",
+    termMonths: 24,
+    installmentCount: rollover ? 24 : 0,
+    periodicInstallmentUsd: rollover ? Math.ceil((price - deposit) / 24) : 0,
+    expiresAtEpochMs: expiryMs,
+    expiresAtLabel: "Tomorrow 5:00 PM",
+    submittedAtEpochMs: nowMs,
+    submittedAtLabel: "Today 5:00 PM",
+    notes: "Deal Desk terms",
+  });
+
+  const makeAudit = (ver, actionType, uid, name, role, summary) => ({
+    entryId: `aud_${ver}_${actionType}`,
+    versionNumber: ver,
+    actionType,
+    actorUid: uid,
+    actorName: name,
+    actorRole: role,
+    summary,
+    timestampEpochMs: nowMs,
+    timestampLabel: "Today 5:00 PM",
+  });
+
+  const v1 = makeVersion(1, BOB_UID, "Bob B.", "BUYER", 28500, 3500, futureExpiry, true);
+  const a1 = makeAudit(1, "SUBMITTED", BOB_UID, "Bob B.", "BUYER", "Submitted offer v1");
+
+  const validCreate = {
+    dealId,
+    listingId,
+    conversationId: convId,
+    vehicleTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    vehicleVin: "KM8KRDAF5PU123456",
+    askingPriceUsd: 30000,
+    buyerId: BOB_UID,
+    buyerName: "Bob B.",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    status: "PROPOSED",
+    currentVersionNumber: 1,
+    proposedPriceUsd: 28500,
+    depositAmountUsd: 3500,
+    remainingBalanceUsd: 25000,
+    pickupDateEpochMs: futurePickup,
+    pickupDateLabel: "Dec 27, 2026",
+    cleanTitleContingency: true,
+    titleContingencyNote: "Must pass state DMV title check",
+    paymentPlanRolloverEnabled: true,
+    cadence: "Monthly",
+    termMonths: 24,
+    installmentCount: 24,
+    periodicInstallmentUsd: 1042,
+    expiresAtEpochMs: futureExpiry,
+    expiresAtLabel: "Tomorrow 5:00 PM",
+    lastActorUid: BOB_UID,
+    lastActorName: "Bob B.",
+    lastActorRole: "BUYER",
+    responseNote: "Can pick up this weekend",
+    versions: [v1],
+    auditTrail: [a1],
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Reject wrong deposit/balance math, past expiration, or outsider/seller spoofing create
+  await assertFails(
+    bobDb.collection("dealDesks").doc(dealId).set({
+      ...validCreate,
+      remainingBalanceUsd: 28500, // Did not credit deposit
+    })
+  );
+  await assertFails(
+    bobDb.collection("dealDesks").doc(dealId).set({
+      ...validCreate,
+      expiresAtEpochMs: nowMs - 60000, // Already expired
+    })
+  );
+  await assertFails(
+    aliceDb.collection("dealDesks").doc(dealId).set(validCreate)
+  );
+  await assertFails(
+    carolDb.collection("dealDesks").doc(`${listingId}_${CAROL_UID}`).set({
+      ...validCreate,
+      dealId: `${listingId}_${CAROL_UID}`,
+      buyerId: CAROL_UID,
+      sellerId: CAROL_UID, // Spoofed seller
+      participantIds: [CAROL_UID, CAROL_UID],
+      lastActorUid: CAROL_UID,
+    })
+  );
+
+  // Buyer Bob creates initial offer
+  await assertSucceeds(bobDb.collection("dealDesks").doc(dealId).set(validCreate));
+
+  // Outsider Carol cannot read, list, update, or delete
+  await assertFails(carolDb.collection("dealDesks").doc(dealId).get());
+  await assertFails(carolDb.collection("dealDesks").get());
+  await assertFails(carolDb.collection("dealDesks").where("participantIds", "array-contains", ALICE_UID).get());
+  await assertFails(carolDb.collection("dealDesks").doc(dealId).delete());
+
+  // Participant list queries succeed
+  await assertSucceeds(aliceDb.collection("dealDesks").where("participantIds", "array-contains", ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("dealDesks").where("participantIds", "array-contains", BOB_UID).get());
+
+  // Buyer cannot self-accept own offer
+  const acceptTs = pastDate(1000);
+  await assertFails(
+    bobDb.collection("dealDesks").doc(dealId).update({
+      status: "ACCEPTED",
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      acceptedByUid: BOB_UID,
+      acceptedByName: "Bob B.",
+      acceptedByRole: "BUYER",
+      acceptedAt: acceptTs,
+      acceptedAtEpochMs: nowMs,
+      auditTrail: [a1, makeAudit(1, "ACCEPTED", BOB_UID, "Bob B.", "BUYER", "Self-accept")],
+      updatedAt: acceptTs,
+    })
+  );
+
+  // Seller Alice submits counter-offer v2
+  const v2 = makeVersion(2, ALICE_UID, "Alice M.", "SELLER", 29200, 4200, futureExpiry, true);
+  const a2 = makeAudit(2, "COUNTERED", ALICE_UID, "Alice M.", "SELLER", "Countered at $29,200");
+  await assertSucceeds(
+    aliceDb.collection("dealDesks").doc(dealId).update({
+      status: "COUNTERED",
+      currentVersionNumber: 2,
+      proposedPriceUsd: 29200,
+      depositAmountUsd: 4200,
+      remainingBalanceUsd: 25000,
+      expiresAtEpochMs: futureExpiry,
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      responseNote: "Meet in the middle at $29,200",
+      versions: [v1, v2],
+      auditTrail: [a1, a2],
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Seller Alice withdraws her own counter-offer v2
+  const a3 = makeAudit(2, "WITHDRAWN", ALICE_UID, "Alice M.", "SELLER", "Withdrew counter v2");
+  await assertSucceeds(
+    aliceDb.collection("dealDesks").doc(dealId).update({
+      status: "WITHDRAWN",
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      responseNote: "Need a day to confirm title paperwork",
+      auditTrail: [a1, a2, a3],
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Invalid transition: Buyer cannot accept a WITHDRAWN offer
+  await assertFails(
+    bobDb.collection("dealDesks").doc(dealId).update({
+      status: "ACCEPTED",
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      acceptedByUid: BOB_UID,
+      acceptedByName: "Bob B.",
+      acceptedByRole: "BUYER",
+      acceptedAt: pastDate(500),
+      acceptedAtEpochMs: nowMs,
+      auditTrail: [a1, a2, a3, makeAudit(2, "ACCEPTED", BOB_UID, "Bob B.", "BUYER", "Invalid")],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Buyer submits revised offer v3 -> Seller accepts v3 -> Buyer cancels under clean-title contingency
+  const v3 = makeVersion(3, BOB_UID, "Bob B.", "BUYER", 29000, 4000, futureExpiry, true);
+  const a4 = makeAudit(3, "REVISED_SUBMITTED", BOB_UID, "Bob B.", "BUYER", "Submitted revised v3");
+  await assertSucceeds(
+    bobDb.collection("dealDesks").doc(dealId).update({
+      status: "PROPOSED",
+      currentVersionNumber: 3,
+      proposedPriceUsd: 29000,
+      depositAmountUsd: 4000,
+      remainingBalanceUsd: 25000,
+      expiresAtEpochMs: futureExpiry,
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      responseNote: "Final offer $29,000",
+      versions: [v1, v2, v3],
+      auditTrail: [a1, a2, a3, a4],
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Audit trail deletion attempt is rejected
+  await assertFails(
+    aliceDb.collection("dealDesks").doc(dealId).update({
+      status: "ACCEPTED",
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      acceptedByUid: ALICE_UID,
+      acceptedByName: "Alice M.",
+      acceptedByRole: "SELLER",
+      acceptedAt: pastDate(700),
+      acceptedAtEpochMs: nowMs,
+      auditTrail: [makeAudit(3, "ACCEPTED", ALICE_UID, "Alice M.", "SELLER", "Wiped history")],
+      updatedAt: pastDate(700),
+    })
+  );
+
+  // Seller Alice accepts v3
+  const a5 = makeAudit(3, "ACCEPTED", ALICE_UID, "Alice M.", "SELLER", "Accepted v3");
+  await assertSucceeds(
+    aliceDb.collection("dealDesks").doc(dealId).update({
+      status: "ACCEPTED",
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      responseNote: "Accepted!",
+      acceptedByUid: ALICE_UID,
+      acceptedByName: "Alice M.",
+      acceptedByRole: "SELLER",
+      acceptedAt: pastDate(700),
+      acceptedAtEpochMs: nowMs,
+      auditTrail: [a1, a2, a3, a4, a5],
+      updatedAt: pastDate(700),
+    })
+  );
+
+  // Accepted deal cannot transition back to COUNTERED
+  await assertFails(
+    bobDb.collection("dealDesks").doc(dealId).update({
+      status: "COUNTERED",
+      currentVersionNumber: 4,
+      proposedPriceUsd: 27000,
+      depositAmountUsd: 4000,
+      remainingBalanceUsd: 23000,
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      versions: [v1, v2, v3, makeVersion(4, BOB_UID, "Bob B.", "BUYER", 27000, 4000, futureExpiry, true)],
+      auditTrail: [a1, a2, a3, a4, a5, makeAudit(4, "COUNTERED", BOB_UID, "Bob B.", "BUYER", "Invalid")],
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Clean-title contingency cancellation succeeds when contingency is active
+  const a6 = makeAudit(3, "CANCELLED_TITLE_CONTINGENCY", BOB_UID, "Bob B.", "BUYER", "Cancelled for title check");
+  await assertSucceeds(
+    bobDb.collection("dealDesks").doc(dealId).update({
+      status: "CANCELLED_TITLE_CONTINGENCY",
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      cancellationReason: "Title check revealed an unreleased lien.",
+      responseNote: "Title check revealed an unreleased lien.",
+      auditTrail: [a1, a2, a3, a4, a5, a6],
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Seed an expired offer and a non-contingent accepted offer to verify server-side guards
+  const expiredDealId = `${listingId}_expired_${BOB_UID}`;
+  const noContDealId = `${listingId}_nocont_${BOB_UID}`;
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("dealDesks").doc(expiredDealId).set({
+      ...validCreate,
+      dealId: expiredDealId,
+      expiresAtEpochMs: nowMs - 120000,
+    });
+    await adminDb.collection("dealDesks").doc(noContDealId).set({
+      ...validCreate,
+      dealId: noContDealId,
+      status: "ACCEPTED",
+      cleanTitleContingency: false,
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      acceptedByUid: ALICE_UID,
+      acceptedByName: "Alice M.",
+      acceptedByRole: "SELLER",
+      acceptedAt: ts,
+      acceptedAtEpochMs: nowMs - 5000,
+    });
+  });
+
+  // Accepting an expired offer MUST fail in Firestore rules
+  await assertFails(
+    aliceDb.collection("dealDesks").doc(expiredDealId).update({
+      status: "ACCEPTED",
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      acceptedByUid: ALICE_UID,
+      acceptedByName: "Alice M.",
+      acceptedByRole: "SELLER",
+      acceptedAt: pastDate(300),
+      acceptedAtEpochMs: nowMs,
+      auditTrail: [a1, makeAudit(1, "ACCEPTED", ALICE_UID, "Alice M.", "SELLER", "Expired accept")],
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Cancelling under clean-title contingency when cleanTitleContingency == false MUST fail
+  await assertFails(
+    bobDb.collection("dealDesks").doc(noContDealId).update({
+      status: "CANCELLED_TITLE_CONTINGENCY",
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      cancellationReason: "Trying to cancel without contingency",
+      responseNote: "Trying to cancel without contingency",
+      auditTrail: [a1, makeAudit(1, "CANCELLED_TITLE_CONTINGENCY", BOB_UID, "Bob B.", "BUYER", "Invalid")],
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Delete is always forbidden
+  await assertFails(aliceDb.collection("dealDesks").doc(dealId).delete());
+  await assertFails(bobDb.collection("dealDesks").doc(dealId).delete());
+});
+

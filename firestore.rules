@@ -2105,5 +2105,191 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        endsWithUidSuffix(saveId, request.auth.uid);
     }
+
+    // --- DEAL DESK NEGOTIATED VEHICLE OFFERS ---
+    function isValidDealDeskVersionTerms(d) {
+      return d.currentVersionNumber is int && d.currentVersionNumber >= 1 && d.currentVersionNumber <= 100 &&
+             d.proposedPriceUsd is int && d.proposedPriceUsd >= 100 && d.proposedPriceUsd <= 10000000 &&
+             d.depositAmountUsd is int && d.depositAmountUsd >= 0 && d.depositAmountUsd <= d.proposedPriceUsd &&
+             d.remainingBalanceUsd is int && d.remainingBalanceUsd == d.proposedPriceUsd - d.depositAmountUsd &&
+             d.pickupDateEpochMs is int && d.pickupDateEpochMs > 0 &&
+             d.pickupDateLabel is string && d.pickupDateLabel.size() >= 3 && d.pickupDateLabel.size() <= 60 &&
+             d.cleanTitleContingency is bool &&
+             d.titleContingencyNote is string && d.titleContingencyNote.size() <= 240 &&
+             d.paymentPlanRolloverEnabled is bool &&
+             d.cadence in ['Weekly', 'Every 2 Weeks', 'Monthly'] &&
+             d.termMonths is int && d.termMonths >= 1 && d.termMonths <= 84 &&
+             d.installmentCount is int && d.installmentCount >= 0 && d.installmentCount <= 400 &&
+             d.periodicInstallmentUsd is int && d.periodicInstallmentUsd >= 0 && d.periodicInstallmentUsd <= 10000000 &&
+             d.expiresAtEpochMs is int && d.expiresAtEpochMs > 0 &&
+             d.expiresAtLabel is string && d.expiresAtLabel.size() >= 3 && d.expiresAtLabel.size() <= 60 &&
+             d.lastActorName is string && d.lastActorName.size() >= 1 && d.lastActorName.size() <= 50 &&
+             d.lastActorRole in ['BUYER', 'SELLER'] &&
+             d.responseNote is string && d.responseNote.size() <= 300 &&
+             d.versions is list && d.versions.size() >= 1 && d.versions.size() <= 40 &&
+             d.auditTrail is list && d.auditTrail.size() >= 1 && d.auditTrail.size() <= 60 &&
+             isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidDealDeskCreatePayload(d, dealId) {
+      return d.dealId == dealId &&
+             isValidId(d.listingId) &&
+             isValidId(d.conversationId) &&
+             d.vehicleTitle is string && d.vehicleTitle.size() >= 1 && d.vehicleTitle.size() <= 120 &&
+             (!('vehicleVin' in d) || d.vehicleVin == null || (d.vehicleVin is string && d.vehicleVin.size() <= 32)) &&
+             d.askingPriceUsd is int && d.askingPriceUsd >= 0 && d.askingPriceUsd <= 10000000 &&
+             isValidId(d.buyerId) &&
+             isValidId(d.sellerId) &&
+             d.buyerId != d.sellerId &&
+             d.buyerName is string && d.buyerName.size() >= 1 && d.buyerName.size() <= 50 &&
+             d.sellerName is string && d.sellerName.size() >= 1 && d.sellerName.size() <= 50 &&
+             d.participantIds == [d.buyerId, d.sellerId] &&
+             d.status == 'PROPOSED' &&
+             d.currentVersionNumber == 1 &&
+             d.buyerId == request.auth.uid &&
+             d.lastActorUid == request.auth.uid &&
+             d.lastActorRole == 'BUYER' &&
+             d.expiresAtEpochMs > request.time.toMillis() &&
+             d.versions.size() == 1 &&
+             d.auditTrail.size() == 1 &&
+             (!('acceptedByUid' in d) || d.acceptedByUid == null) &&
+             (!('acceptedAt' in d) || d.acceptedAt == null) &&
+             (!('acceptedAtEpochMs' in d) || d.acceptedAtEpochMs == null) &&
+             (!('cancellationReason' in d) || d.cancellationReason == null) &&
+             isValidTimestamp(d.createdAt) &&
+             isValidDealDeskVersionTerms(d);
+    }
+
+    function isValidDealDeskImmutableAndAudit(o, n, dealId) {
+      return n.dealId == dealId &&
+             n.listingId == o.listingId &&
+             n.conversationId == o.conversationId &&
+             n.buyerId == o.buyerId &&
+             n.sellerId == o.sellerId &&
+             n.participantIds == o.participantIds &&
+             n.createdAt == o.createdAt &&
+             n.lastActorUid == request.auth.uid &&
+             n.lastActorRole == (request.auth.uid == o.buyerId ? 'BUYER' : 'SELLER') &&
+             ((o.auditTrail.size() < 60 && n.auditTrail.size() == o.auditTrail.size() + 1) ||
+              (o.auditTrail.size() == 60 && n.auditTrail.size() == 60));
+    }
+
+    function isValidDealDeskAccept(o, n) {
+      return o.status in ['PROPOSED', 'COUNTERED'] &&
+             n.status == 'ACCEPTED' &&
+             request.auth.uid != o.lastActorUid &&
+             o.expiresAtEpochMs > request.time.toMillis() &&
+             n.currentVersionNumber == o.currentVersionNumber &&
+             n.proposedPriceUsd == o.proposedPriceUsd &&
+             n.depositAmountUsd == o.depositAmountUsd &&
+             n.remainingBalanceUsd == o.remainingBalanceUsd &&
+             n.pickupDateEpochMs == o.pickupDateEpochMs &&
+             n.cleanTitleContingency == o.cleanTitleContingency &&
+             n.paymentPlanRolloverEnabled == o.paymentPlanRolloverEnabled &&
+             n.expiresAtEpochMs == o.expiresAtEpochMs &&
+             n.versions.size() == o.versions.size() &&
+             n.acceptedByUid == request.auth.uid &&
+             n.acceptedByRole == n.lastActorRole &&
+             isValidTimestamp(n.acceptedAt) &&
+             n.acceptedAtEpochMs is int && n.acceptedAtEpochMs > 0;
+    }
+
+    function isValidDealDeskCounterOrRevise(o, n) {
+      return n.currentVersionNumber == o.currentVersionNumber + 1 &&
+             n.expiresAtEpochMs > request.time.toMillis() &&
+             ((o.versions.size() < 40 && n.versions.size() == o.versions.size() + 1) ||
+              (o.versions.size() == 40 && n.versions.size() == 40)) &&
+             (!('acceptedAt' in n) || n.acceptedAt == null) &&
+             (!('acceptedByUid' in n) || n.acceptedByUid == null) &&
+             (!('acceptedAtEpochMs' in n) || n.acceptedAtEpochMs == null) &&
+             (!('cancellationReason' in n) || n.cancellationReason == null) &&
+             (
+               // Counterparty counter-offer
+               (o.status in ['PROPOSED', 'COUNTERED'] &&
+                n.status == 'COUNTERED' &&
+                request.auth.uid != o.lastActorUid) ||
+               // Buyer revised offer after decline, withdrawal, or expiration
+               (request.auth.uid == o.buyerId &&
+                (o.status in ['DECLINED', 'WITHDRAWN'] ||
+                 (o.status in ['PROPOSED', 'COUNTERED'] && o.expiresAtEpochMs <= request.time.toMillis())) &&
+                n.status == 'PROPOSED')
+             );
+    }
+
+    function isValidDealDeskCloseOrCancel(o, n) {
+      return n.currentVersionNumber == o.currentVersionNumber &&
+             n.versions.size() == o.versions.size() &&
+             n.proposedPriceUsd == o.proposedPriceUsd &&
+             n.depositAmountUsd == o.depositAmountUsd &&
+             n.remainingBalanceUsd == o.remainingBalanceUsd &&
+             (
+               (o.status in ['PROPOSED', 'COUNTERED'] &&
+                n.status == 'DECLINED' &&
+                request.auth.uid != o.lastActorUid) ||
+               (o.status in ['PROPOSED', 'COUNTERED'] &&
+                n.status == 'WITHDRAWN' &&
+                request.auth.uid == o.lastActorUid) ||
+               (o.status == 'ACCEPTED' &&
+                o.cleanTitleContingency == true &&
+                n.status == 'CANCELLED_TITLE_CONTINGENCY' &&
+                n.cancellationReason is string &&
+                n.cancellationReason.size() >= 4 &&
+                n.cancellationReason.size() <= 300)
+             );
+    }
+
+    match /dealDesks/{dealId} {
+      allow get: if isSignedIn() &&
+                    isValidId(dealId) && (
+                      (resource == null && dealId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+                      (resource != null && request.auth.uid in resource.data.participantIds)
+                    );
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       dealId == (request.resource.data.listingId + '_' + request.resource.data.buyerId) &&
+                       request.resource.data.keys().hasAll([
+                         'dealId', 'listingId', 'conversationId', 'vehicleTitle', 'askingPriceUsd',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'status', 'currentVersionNumber', 'proposedPriceUsd', 'depositAmountUsd',
+                         'remainingBalanceUsd', 'pickupDateEpochMs', 'pickupDateLabel',
+                         'cleanTitleContingency', 'titleContingencyNote', 'paymentPlanRolloverEnabled',
+                         'cadence', 'termMonths', 'installmentCount', 'periodicInstallmentUsd',
+                         'expiresAtEpochMs', 'expiresAtLabel', 'lastActorUid', 'lastActorName', 'lastActorRole',
+                         'responseNote', 'versions', 'auditTrail', 'createdAt', 'updatedAt'
+                       ]) &&
+                       request.resource.data.keys().hasOnly([
+                         'dealId', 'listingId', 'conversationId', 'vehicleTitle', 'vehicleVin', 'askingPriceUsd',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'status', 'currentVersionNumber', 'proposedPriceUsd', 'depositAmountUsd',
+                         'remainingBalanceUsd', 'pickupDateEpochMs', 'pickupDateLabel',
+                         'cleanTitleContingency', 'titleContingencyNote', 'paymentPlanRolloverEnabled',
+                         'cadence', 'termMonths', 'installmentCount', 'periodicInstallmentUsd',
+                         'expiresAtEpochMs', 'expiresAtLabel', 'lastActorUid', 'lastActorName', 'lastActorRole',
+                         'responseNote', 'cancellationReason',
+                         'acceptedByUid', 'acceptedByName', 'acceptedByRole', 'acceptedAt', 'acceptedAtEpochMs',
+                         'versions', 'auditTrail', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDealDeskCreatePayload(request.resource.data, dealId) &&
+                       exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data.sellerId == request.resource.data.sellerId &&
+                       get(/databases/$(database)/documents/listings/$(request.resource.data.listingId)).data.status == 'active';
+
+      allow update: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       request.auth.uid in resource.data.participantIds &&
+                       isValidDealDeskImmutableAndAudit(resource.data, request.resource.data, dealId) &&
+                       isValidDealDeskVersionTerms(request.resource.data) &&
+                       (
+                         isValidDealDeskAccept(resource.data, request.resource.data) ||
+                         isValidDealDeskCounterOrRevise(resource.data, request.resource.data) ||
+                         isValidDealDeskCloseOrCancel(resource.data, request.resource.data)
+                       );
+
+      allow delete: if false;
+    }
   }
 }

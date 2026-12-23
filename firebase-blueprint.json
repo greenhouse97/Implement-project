@@ -1112,6 +1112,67 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when the buyer saved the listing." }
       },
       "required": ["listingId", "sellerId", "dayKey", "epochDay", "createdAt"]
+    },
+    "DealDeskNegotiation": {
+      "title": "DealDeskNegotiation",
+      "description": "Participant-scoped negotiated vehicle offer, versioned counter history, expiration timestamp, deposit-credited balance calculation, audit trail, and informational accepted terms summary.",
+      "type": "object",
+      "properties": {
+        "dealId": { "type": "string" },
+        "listingId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "vehicleTitle": { "type": "string" },
+        "vehicleVin": { "type": "string" },
+        "askingPriceUsd": { "type": "integer" },
+        "buyerId": { "type": "string" },
+        "buyerName": { "type": "string" },
+        "sellerId": { "type": "string" },
+        "sellerName": { "type": "string" },
+        "participantIds": { "type": "array", "items": { "type": "string" } },
+        "status": {
+          "type": "string",
+          "enum": ["PROPOSED", "COUNTERED", "ACCEPTED", "DECLINED", "WITHDRAWN", "CANCELLED_TITLE_CONTINGENCY"]
+        },
+        "currentVersionNumber": { "type": "integer" },
+        "proposedPriceUsd": { "type": "integer" },
+        "depositAmountUsd": { "type": "integer" },
+        "remainingBalanceUsd": { "type": "integer" },
+        "pickupDateEpochMs": { "type": "integer" },
+        "pickupDateLabel": { "type": "string" },
+        "cleanTitleContingency": { "type": "boolean" },
+        "titleContingencyNote": { "type": "string" },
+        "paymentPlanRolloverEnabled": { "type": "boolean" },
+        "cadence": { "type": "string", "enum": ["Weekly", "Every 2 Weeks", "Monthly"] },
+        "termMonths": { "type": "integer" },
+        "installmentCount": { "type": "integer" },
+        "periodicInstallmentUsd": { "type": "integer" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "expiresAtLabel": { "type": "string" },
+        "lastActorUid": { "type": "string" },
+        "lastActorName": { "type": "string" },
+        "lastActorRole": { "type": "string", "enum": ["BUYER", "SELLER"] },
+        "responseNote": { "type": "string" },
+        "cancellationReason": { "type": "string" },
+        "acceptedByUid": { "type": "string" },
+        "acceptedByName": { "type": "string" },
+        "acceptedByRole": { "type": "string", "enum": ["BUYER", "SELLER"] },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "acceptedAtEpochMs": { "type": "integer" },
+        "versions": { "type": "array", "items": { "type": "object" } },
+        "auditTrail": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "dealId", "listingId", "conversationId", "vehicleTitle", "askingPriceUsd",
+        "buyerId", "buyerName", "sellerId", "sellerName", "participantIds",
+        "status", "currentVersionNumber", "proposedPriceUsd", "depositAmountUsd",
+        "remainingBalanceUsd", "pickupDateEpochMs", "pickupDateLabel",
+        "cleanTitleContingency", "titleContingencyNote", "paymentPlanRolloverEnabled",
+        "cadence", "termMonths", "installmentCount", "periodicInstallmentUsd",
+        "expiresAtEpochMs", "expiresAtLabel", "lastActorUid", "lastActorName", "lastActorRole",
+        "responseNote", "versions", "auditTrail", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1230,6 +1291,10 @@
     "/videoCalls/{callId}/calleeCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidateSignal" },
       "description": "Callee ICE candidates for a video call."
+    },
+    "/dealDesks/{dealId}": {
+      "schema": { "$ref": "#/entities/DealDeskNegotiation" },
+      "description": "Participant-scoped Deal Desk negotiated vehicle offers, counters, audit trails, and informational accepted terms."
     }
   }
 }

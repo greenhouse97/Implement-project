@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Handshake
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -79,6 +80,9 @@ import com.example.data.model.CarListing
 import com.example.data.model.ChatMessage
 import com.example.data.model.ClosingRoom
 import com.example.data.model.Conversation
+import com.example.data.model.DealDeskEngine
+import com.example.data.model.DealDeskNegotiation
+import com.example.data.model.DealOfferDraftInput
 import com.example.data.model.DeliveryMethod
 import com.example.data.model.DriveSureInspection
 import com.example.data.model.InspectionChecklistItem
@@ -105,6 +109,8 @@ import com.example.ui.components.BackupProtectionPdfDialog
 import com.example.ui.components.CarPhoto
 import com.example.ui.components.ClosingHandoffBannerCard
 import com.example.ui.components.ConfirmVehicleSaleDialog
+import com.example.ui.components.DealDeskBannerCard
+import com.example.ui.components.DealDeskSheet
 import com.example.ui.components.DigitalSaleCertificateDialog
 import com.example.ui.components.DriveSureInspectionBanner
 import com.example.ui.components.DriveSureInspectionSheet
@@ -209,6 +215,8 @@ fun ListingMessagingScreen(
     val closingRoomBusy by mainViewModel.closingRoomBusy.collectAsStateWithLifecycle()
     val inspections by mainViewModel.inspections.collectAsStateWithLifecycle()
     val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
+    val dealDesks by mainViewModel.dealDesks.collectAsStateWithLifecycle()
+    val dealDeskBusy by mainViewModel.dealDeskActionBusy.collectAsStateWithLifecycle()
 
     var listing by remember(listingId) { mutableStateOf<CarListing?>(mainViewModel.findListingById(listingId)) }
     var isLoadingListing by remember(listingId) { mutableStateOf(listing == null) }
@@ -320,6 +328,15 @@ fun ListingMessagingScreen(
                 (insp.sellerId == mainViewModel.currentUserId || insp.buyerId == mainViewModel.currentUserId)
         }
     }
+    val expectedDealId = remember(listingId, mainViewModel.currentUserId) {
+        DealDeskEngine.resolveDealId(listingId, mainViewModel.currentUserId)
+    }
+    val matchingDealDesk = remember(dealDesks, expectedDealId, listingId, mainViewModel.currentUserId) {
+        dealDesks.firstOrNull { deal ->
+            deal.effectiveId() == expectedDealId ||
+                (deal.listingId == listingId && deal.buyerId == mainViewModel.currentUserId)
+        }
+    }
     val allConversationsList = (conversationsState as? UiState.Success)?.data.orEmpty()
 
     ListingMessagingScaffold(
@@ -368,6 +385,29 @@ fun ListingMessagingScreen(
         },
         onFinalizeInspection = { insp, name, creds, items, photos, ack ->
             mainViewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+        },
+        dealDeskNegotiation = matchingDealDesk,
+        dealDeskBusy = dealDeskBusy,
+        onSubmitDealDeskOffer = { targetListing, convId, input ->
+            mainViewModel.submitDealDeskOffer(targetListing, convId, input)
+        },
+        onSubmitRevisedDealDeskOffer = { deal, input ->
+            mainViewModel.submitRevisedDealDeskOffer(deal, input)
+        },
+        onCounterDealDeskOffer = { deal, input ->
+            mainViewModel.counterDealDeskOffer(deal, input)
+        },
+        onAcceptDealDeskOffer = { deal, note ->
+            mainViewModel.acceptDealDeskOffer(deal, note)
+        },
+        onDeclineDealDeskOffer = { deal, reason ->
+            mainViewModel.declineDealDeskOffer(deal, reason)
+        },
+        onWithdrawDealDeskOffer = { deal, reason ->
+            mainViewModel.withdrawDealDeskOffer(deal, reason)
+        },
+        onCancelDealDeskTitleContingency = { deal, reason ->
+            mainViewModel.cancelDealDeskTitleContingency(deal, reason)
         },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
@@ -605,6 +645,8 @@ fun ChatThreadScreen(
     val closingRoomBusy by mainViewModel.closingRoomBusy.collectAsStateWithLifecycle()
     val inspections by mainViewModel.inspections.collectAsStateWithLifecycle()
     val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
+    val dealDesks by mainViewModel.dealDesks.collectAsStateWithLifecycle()
+    val dealDeskBusy by mainViewModel.dealDeskActionBusy.collectAsStateWithLifecycle()
     val conversationsUi by mainViewModel.conversationsState.collectAsStateWithLifecycle()
 
     val conv = (convState as? UiState.Success)?.data
@@ -669,6 +711,14 @@ fun ChatThreadScreen(
                 (conv.buyerId.isBlank() || insp.buyerId == conv.buyerId)
         }
     }
+    val matchingDealDesk = remember(dealDesks, conv?.listingId, conv?.buyerId, chatViewModel.currentUserId) {
+        val lId = conv?.listingId ?: return@remember null
+        val buyerId = conv.buyerId.ifBlank { chatViewModel.currentUserId }
+        val expectedId = DealDeskEngine.resolveDealId(lId, buyerId)
+        dealDesks.firstOrNull { deal ->
+            deal.effectiveId() == expectedId || (deal.listingId == lId && deal.buyerId == buyerId)
+        }
+    }
     val allConversationsList = (conversationsUi as? UiState.Success)?.data.orEmpty()
 
     ListingMessagingScaffold(
@@ -717,6 +767,29 @@ fun ChatThreadScreen(
         },
         onFinalizeInspection = { insp, name, creds, items, photos, ack ->
             mainViewModel.finalizeDriveSureInspection(insp, name, creds, items, photos, ack)
+        },
+        dealDeskNegotiation = matchingDealDesk,
+        dealDeskBusy = dealDeskBusy,
+        onSubmitDealDeskOffer = { targetListing, convId, input ->
+            mainViewModel.submitDealDeskOffer(targetListing, convId, input)
+        },
+        onSubmitRevisedDealDeskOffer = { deal, input ->
+            mainViewModel.submitRevisedDealDeskOffer(deal, input)
+        },
+        onCounterDealDeskOffer = { deal, input ->
+            mainViewModel.counterDealDeskOffer(deal, input)
+        },
+        onAcceptDealDeskOffer = { deal, note ->
+            mainViewModel.acceptDealDeskOffer(deal, note)
+        },
+        onDeclineDealDeskOffer = { deal, reason ->
+            mainViewModel.declineDealDeskOffer(deal, reason)
+        },
+        onWithdrawDealDeskOffer = { deal, reason ->
+            mainViewModel.withdrawDealDeskOffer(deal, reason)
+        },
+        onCancelDealDeskTitleContingency = { deal, reason ->
+            mainViewModel.cancelDealDeskTitleContingency(deal, reason)
         },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
@@ -934,6 +1007,15 @@ private fun ListingMessagingScaffold(
     onCancelInspection: (DriveSureInspection, String) -> Unit = { _, _ -> },
     onSaveInspectionDraft: (DriveSureInspection, String, String, List<InspectionChecklistItem>, List<InspectionPhoto>) -> Unit = { _, _, _, _, _ -> },
     onFinalizeInspection: (DriveSureInspection, String, String, List<InspectionChecklistItem>, List<InspectionPhoto>, Boolean) -> Unit = { _, _, _, _, _, _ -> },
+    dealDeskNegotiation: DealDeskNegotiation? = null,
+    dealDeskBusy: Boolean = false,
+    onSubmitDealDeskOffer: (CarListing, String, DealOfferDraftInput) -> Unit = { _, _, _ -> },
+    onSubmitRevisedDealDeskOffer: (DealDeskNegotiation, DealOfferDraftInput) -> Unit = { _, _ -> },
+    onCounterDealDeskOffer: (DealDeskNegotiation, DealOfferDraftInput) -> Unit = { _, _ -> },
+    onAcceptDealDeskOffer: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
+    onDeclineDealDeskOffer: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
+    onWithdrawDealDeskOffer: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
+    onCancelDealDeskTitleContingency: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
     matchingAuction: VehicleAuction? = null,
     matchingProxyBid: AuctionProxyBid? = null,
     activeConversations: List<Conversation> = emptyList(),
@@ -960,6 +1042,7 @@ private fun ListingMessagingScaffold(
     var showGenerateFromSaleDialog by remember { mutableStateOf(false) }
     var showAuctionArena by remember { mutableStateOf(false) }
     var showDriveSureSheet by remember { mutableStateOf(false) }
+    var showDealDeskSheet by remember { mutableStateOf(false) }
     var handoffClosingRoom by remember { mutableStateOf<ClosingRoom?>(null) }
     var previewInsuranceDoc by remember { mutableStateOf<InsuranceSummaryDocument?>(null) }
     val listState = rememberLazyListState()
@@ -1068,6 +1151,25 @@ private fun ListingMessagingScaffold(
                     }
                 },
                 actions = {
+                    val isTopBarOwner = listing?.sellerId == currentUserId || conversation?.sellerId == currentUserId
+                    val canShowDealDeskAction = !isOwnListing &&
+                        (dealDeskNegotiation != null || (!isTopBarOwner && listing != null && listing.status == "active"))
+                    if (canShowDealDeskAction) {
+                        TextButton(
+                            onClick = { showDealDeskSheet = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("deal_desk_open_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Handshake,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.deal_desk_open_cta))
+                        }
+                    }
                     if (onStartVideoCall != null) {
                         IconButton(
                             onClick = onStartVideoCall,
@@ -1346,6 +1448,14 @@ private fun ListingMessagingScaffold(
                         isOwner = isInspectionOwner,
                         isListingActive = listing?.status == "active",
                         onOpen = { showDriveSureSheet = true },
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                    DealDeskBannerCard(
+                        deal = dealDeskNegotiation,
+                        currentUserId = currentUserId,
+                        isOwner = isInspectionOwner,
+                        isListingActive = listing?.status == "active",
+                        onOpen = { showDealDeskSheet = true },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
 
@@ -1867,6 +1977,33 @@ private fun ListingMessagingScaffold(
             onCancel = onCancelInspection,
             onSaveDraft = onSaveInspectionDraft,
             onFinalize = onFinalizeInspection
+        )
+    }
+
+    if (showDealDeskSheet) {
+        val isDealOwner = listing?.sellerId == currentUserId || conversation?.sellerId == currentUserId
+        val activeConvId = conversation?.id ?: if (targetListingId.isNotBlank()) {
+            ListingInquiryHelper.resolveConversationId(targetListingId, currentUserId)
+        } else ""
+        DealDeskSheet(
+            listing = listing,
+            conversationId = activeConvId,
+            deal = dealDeskNegotiation,
+            currentUserId = currentUserId,
+            isOwner = isDealOwner,
+            isBusy = dealDeskBusy,
+            onSubmitInitialOffer = { input ->
+                listing?.let { targetCar ->
+                    onSubmitDealDeskOffer(targetCar, activeConvId, input)
+                }
+            },
+            onSubmitRevisedOffer = onSubmitRevisedDealDeskOffer,
+            onCounterOffer = onCounterDealDeskOffer,
+            onAcceptOffer = onAcceptDealDeskOffer,
+            onDeclineOffer = onDeclineDealDeskOffer,
+            onWithdrawOffer = onWithdrawDealDeskOffer,
+            onCancelTitleContingency = onCancelDealDeskTitleContingency,
+            onDismiss = { showDealDeskSheet = false }
         )
     }
 }

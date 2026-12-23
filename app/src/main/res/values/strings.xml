@@ -346,4 +346,12 @@
     <string name="listing_perf_unavailable_badge">Unavailable</string>
     <string name="listing_perf_retry">Retry</string>
     <string name="listing_perf_close">Close</string>
+    <string name="deal_desk_title">Deal Desk</string>
+    <string name="deal_desk_subtitle">Negotiate price, deposit credit, pickup, and contingencies with full version history.</string>
+    <string name="deal_desk_open_cta">Deal Desk</string>
+    <string name="deal_desk_make_offer_cta">Make Offer</string>
+    <string name="deal_desk_summary_badge">Read-Only Informational Summary</string>
+    <string name="deal_desk_informational_disclaimer">Informational summary only — not a legally binding contract until state-specific legal review.</string>
+    <string name="deal_desk_title_contingency_disclosure">Title verification is a stated contingency: closing and transfer remain contingent on verified clean-title status.</string>
+    <string name="deal_desk_payment_not_enabled">Payment and refund handling is not yet enabled. This app does not collect deposits, process payments, mark payouts complete, or guarantee refunds.</string>
 </resources>
