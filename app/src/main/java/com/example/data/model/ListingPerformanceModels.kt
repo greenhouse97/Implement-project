@@ -9,6 +9,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.roundToLong
 
 enum class PerformanceTimeRange(
     val label: String,
@@ -70,6 +71,22 @@ data class PerformanceSuggestion(
     val actionType: PerformanceSuggestionAction?
 )
 
+data class PriceAdjustmentSuggestion(
+    val currentPriceUsd: Long,
+    val suggestedLowUsd: Long,
+    val suggestedHighUsd: Long,
+    val compMedianUsd: Long,
+    val compMinUsd: Long,
+    val compMaxUsd: Long,
+    val comparableCount: Int,
+    val sourceLabel: String,
+    val demandLevel: String,
+    val dailyViewVelocity: Double,
+    val velocityLabel: String,
+    val rationale: String,
+    val nonAutomatedDisclaimer: String = "Suggestion only — your asking price is never changed automatically."
+)
+
 data class ListingPerformanceItem(
     val listing: CarListing,
     val viewsCount: Int,
@@ -82,7 +99,10 @@ data class ListingPerformanceItem(
     val dataNotice: String?,
     val trend: PerformanceTrend,
     val coachAssessment: ListingCoachAssessment,
-    val suggestions: List<PerformanceSuggestion>
+    val suggestions: List<PerformanceSuggestion>,
+    val dailyViewVelocity: Double = 0.0,
+    val compComparison: LocalPriceComparisonResult? = null,
+    val priceAdjustmentSuggestion: PriceAdjustmentSuggestion? = null
 )
 
 data class SellerPerformanceDashboardData(
@@ -164,7 +184,8 @@ object ListingPerformanceEngine {
         saveEvents: List<ListingSaveEvent>,
         conversations: List<Conversation>,
         timeRange: PerformanceTimeRange,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        allActiveListings: List<CarListing> = emptyList()
     ): SellerPerformanceDashboardData {
         val todayEpochDay = epochDayFromEpochMs(nowMillis)
         val windowDays = timeRange.days
@@ -256,13 +277,45 @@ object ListingPerformanceEngine {
                 todayEpochDay = todayEpochDay
             )
 
+            val dailyViewVelocity = computeDailyViewVelocity(
+                listing = listing,
+                viewsInWindow = viewsInWindow.size,
+                timeRange = timeRange,
+                todayEpochDay = todayEpochDay
+            )
+
+            val compComparison = if (allActiveListings.isNotEmpty()) {
+                ListingCoachEngine.computeLocalPriceComparison(
+                    activeListings = allActiveListings,
+                    make = listing.make,
+                    model = listing.model,
+                    year = listing.year.takeIf { it > 0L },
+                    cityLabel = listing.city,
+                    latitude = listing.latitude,
+                    longitude = listing.longitude,
+                    sellerPriceUsd = listing.price.takeIf { it >= 100L },
+                    excludeListingId = listing.id
+                )
+            } else {
+                null
+            }
+
+            val priceAdjustmentSuggestion = buildPriceAdjustmentSuggestion(
+                listing = listing,
+                compComparison = compComparison,
+                dailyViewVelocity = dailyViewVelocity,
+                inquiriesInRange = inquiriesInWindow.size,
+                totalSaves = listingSaves.size
+            )
+
             val suggestions = buildSuggestions(
                 listing = listing,
                 coachAssessment = coachAssessment,
                 viewsInRange = viewsInWindow.size,
                 inquiriesInRange = inquiriesInWindow.size,
                 awaitingReplyCount = awaitingReplyCount,
-                totalSaves = listingSaves.size
+                totalSaves = listingSaves.size,
+                priceAdjustmentSuggestion = priceAdjustmentSuggestion
             )
 
             ListingPerformanceItem(
@@ -277,7 +330,10 @@ object ListingPerformanceEngine {
                 dataNotice = dataNotice,
                 trend = trend,
                 coachAssessment = coachAssessment,
-                suggestions = suggestions
+                suggestions = suggestions,
+                dailyViewVelocity = dailyViewVelocity,
+                compComparison = compComparison,
+                priceAdjustmentSuggestion = priceAdjustmentSuggestion
             )
         }
 
@@ -385,13 +441,118 @@ object ListingPerformanceEngine {
         }
     }
 
+    private fun computeDailyViewVelocity(
+        listing: CarListing,
+        viewsInWindow: Int,
+        timeRange: PerformanceTimeRange,
+        todayEpochDay: Long
+    ): Double {
+        val createdDay = listing.createdAt?.toDate()?.time?.let(::epochDayFromEpochMs)
+        val listingAgeDays = createdDay?.let { (todayEpochDay - it + 1L).coerceAtLeast(1L) }
+        val effectiveDays = when (val window = timeRange.days) {
+            null -> listingAgeDays ?: 1L
+            else -> {
+                val maxWindow = window.toLong()
+                listingAgeDays?.coerceAtMost(maxWindow) ?: maxWindow
+            }
+        }.coerceAtLeast(1L)
+        return viewsInWindow.toDouble() / effectiveDays.toDouble()
+    }
+
+    private fun roundToNearestHundred(value: Long): Long =
+        ((value / 100.0).roundToLong() * 100L).coerceAtLeast(100L)
+
+    private fun formatCurrency(value: Long): String =
+        java.text.NumberFormat.getCurrencyInstance(Locale.US).apply {
+            maximumFractionDigits = 0
+        }.format(value)
+
+    private fun buildPriceAdjustmentSuggestion(
+        listing: CarListing,
+        compComparison: LocalPriceComparisonResult?,
+        dailyViewVelocity: Double,
+        inquiriesInRange: Int,
+        totalSaves: Int
+    ): PriceAdjustmentSuggestion? {
+        val available = compComparison as? LocalPriceComparisonResult.Available ?: return null
+        val currentPrice = listing.price.takeIf { it >= 100L } ?: return null
+        val compMin = available.minPriceUsd
+        val compMedian = available.medianPriceUsd
+        val compMax = available.maxPriceUsd
+
+        val demandLevel = when {
+            dailyViewVelocity >= 1.5 || inquiriesInRange >= 2 || totalSaves >= 3 -> "High demand"
+            dailyViewVelocity >= 0.5 || inquiriesInRange >= 1 || totalSaves >= 1 -> "Moderate demand"
+            else -> "Low demand"
+        }
+        val velocityLabel = String.format(Locale.US, "%.1f views/day", dailyViewVelocity)
+
+        val (suggestedLow, suggestedHigh, rationale) = when {
+            currentPrice > compMax -> {
+                val upper = roundToNearestHundred(((currentPrice + compMedian) / 2L).coerceAtMost(currentPrice))
+                    .coerceAtLeast(compMedian)
+                val lower = compMedian.coerceAtLeast(compMin)
+                Triple(
+                    minOf(lower, upper),
+                    maxOf(lower, upper).coerceAtMost(currentPrice),
+                    "Your price sits above ${available.comparableCount} local comps (${formatCurrency(compMin)}–${formatCurrency(compMax)}) with $velocityLabel and $inquiriesInRange inquiry(ies). You could optionally review pricing closer to the local median."
+                )
+            }
+            currentPrice > (compMedian * 1.05).roundToLong() && demandLevel == "Low demand" && inquiriesInRange == 0 -> {
+                val lower = roundToNearestHundred(compMedian).coerceIn(compMin, compMax)
+                val upper = roundToNearestHundred(((currentPrice + compMedian) / 2L))
+                    .coerceIn(lower, currentPrice)
+                Triple(
+                    lower,
+                    upper,
+                    "Priced above the ${formatCurrency(compMedian)} local median with slower traffic ($velocityLabel, 0 inquiries). Reviewing this range may help draw more shoppers."
+                )
+            }
+            currentPrice < compMin && demandLevel == "High demand" -> {
+                val lower = roundToNearestHundred(compMin).coerceAtLeast(currentPrice)
+                val upper = roundToNearestHundred(compMedian).coerceAtLeast(lower)
+                Triple(
+                    lower,
+                    upper,
+                    "Strong activity ($velocityLabel, $inquiriesInRange inquiry(ies), $totalSaves save(s)) below the local comp floor (${formatCurrency(compMin)}). Your price is competitive for a quicker sale, or you could compare against this range."
+                )
+            }
+            else -> {
+                val band = roundToNearestHundred((compMedian * 0.04).roundToLong()).coerceAtLeast(300L)
+                val lower = roundToNearestHundred(compMedian - band).coerceIn(compMin, compMax)
+                val upper = roundToNearestHundred(compMedian + band).coerceIn(lower, compMax)
+                Triple(
+                    lower,
+                    upper,
+                    "Asking price aligns with ${available.comparableCount} local comps (median ${formatCurrency(compMedian)}) at $velocityLabel ($demandLevel)."
+                )
+            }
+        }
+
+        return PriceAdjustmentSuggestion(
+            currentPriceUsd = currentPrice,
+            suggestedLowUsd = suggestedLow,
+            suggestedHighUsd = suggestedHigh,
+            compMedianUsd = compMedian,
+            compMinUsd = compMin,
+            compMaxUsd = compMax,
+            comparableCount = available.comparableCount,
+            sourceLabel = available.sourceLabel,
+            demandLevel = demandLevel,
+            dailyViewVelocity = dailyViewVelocity,
+            velocityLabel = velocityLabel,
+            rationale = rationale
+        )
+    }
+
     private fun buildSuggestions(
         listing: CarListing,
         coachAssessment: ListingCoachAssessment,
         viewsInRange: Int,
         inquiriesInRange: Int,
         awaitingReplyCount: Int,
-        totalSaves: Int
+        totalSaves: Int,
+        priceAdjustmentSuggestion: PriceAdjustmentSuggestion? = null
     ): List<PerformanceSuggestion> {
         val result = mutableListOf<PerformanceSuggestion>()
 
@@ -413,6 +574,19 @@ object ListingPerformanceEngine {
                 title = "Complete missing details (${coachAssessment.completedCount}/${coachAssessment.totalCount})",
                 detail = "Add $missingPreview to answer buyer questions upfront. You stay in control of all edits.",
                 actionLabel = "Improve Listing",
+                actionType = PerformanceSuggestionAction.EDIT_LISTING
+            )
+        }
+
+        if (priceAdjustmentSuggestion != null &&
+            priceAdjustmentSuggestion.currentPriceUsd > priceAdjustmentSuggestion.compMedianUsd &&
+            inquiriesInRange == 0
+        ) {
+            result += PerformanceSuggestion(
+                id = "price_comp_${listing.id}",
+                title = "Compare price vs ${priceAdjustmentSuggestion.comparableCount} local comps",
+                detail = "Optional range ${formatCurrency(priceAdjustmentSuggestion.suggestedLowUsd)}–${formatCurrency(priceAdjustmentSuggestion.suggestedHighUsd)} (${priceAdjustmentSuggestion.velocityLabel}, ${priceAdjustmentSuggestion.demandLevel}). Never changed automatically.",
+                actionLabel = "Review Price",
                 actionType = PerformanceSuggestionAction.EDIT_LISTING
             )
         }

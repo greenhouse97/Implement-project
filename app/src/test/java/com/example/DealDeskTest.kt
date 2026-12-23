@@ -11,6 +11,9 @@ import androidx.compose.ui.test.performTextInput
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.CarListing
+import com.example.data.model.ClosingRoom
+import com.example.data.model.ClosingRoomStatus
+import com.example.data.model.DealDeskClosingHandoffEngine
 import com.example.data.model.DealDeskEngine
 import com.example.data.model.DealDeskStatus
 import com.example.data.model.DealOfferDraftInput
@@ -745,4 +748,245 @@ class DealDeskTest {
         assertEquals("dealDesks/listing_1_buyer_1", parsed.getString("path"))
         assertTrue(parsed.getString("error").contains("PERMISSION_DENIED"))
     }
+
+    @Test
+    fun acceptedDealDeskCreatesLinkedClosingRoomWithDepositCreditAndRollover() {
+        val draft = DealOfferDraftInput(
+            proposedPriceUsd = 28_000L,
+            depositAmountUsd = 3_500L,
+            pickupDateEpochMs = baseNow + 3 * 86_400_000L,
+            pickupDateLabel = "Jul 5, 2025",
+            cleanTitleContingency = true,
+            titleContingencyNote = "Clean CA title verified at meetup",
+            paymentPlanRolloverEnabled = true,
+            cadence = InstallmentPromissoryNoteEngine.CADENCE_BIWEEKLY,
+            termMonths = 24,
+            expiresAtEpochMs = baseNow + 48 * 3_600_000L,
+            notes = "Ready for closing room"
+        )
+        val initial = DealDeskEngine.createInitialOffer(
+            listing = sampleListing,
+            buyerId = "buyer_1",
+            buyerName = "Bob B.",
+            conversationId = "conv_1",
+            input = draft,
+            nowMillis = baseNow
+        ).getOrThrow()
+
+        // Unaccepted offer MUST be rejected from Closing Room handoff
+        val rejectedHandoff = DealDeskClosingHandoffEngine.buildClosingRoomFromAcceptedDeal(
+            deal = initial,
+            listing = sampleListing,
+            actorUid = "seller_1",
+            originStateCode = "CA",
+            destinationStateCode = "WA"
+        )
+        assertTrue(rejectedHandoff.isFailure)
+
+        val accepted = DealDeskEngine.applyAccept(
+            current = initial,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            nowMillis = baseNow + 1000L
+        ).getOrThrow()
+
+        val room = DealDeskClosingHandoffEngine.buildClosingRoomFromAcceptedDeal(
+            deal = accepted,
+            listing = sampleListing,
+            actorUid = "seller_1",
+            originStateCode = "CA",
+            destinationStateCode = "WA"
+        ).getOrThrow()
+
+        assertEquals(accepted.deterministicClosingRoomId(), room.effectiveRoomId())
+        assertEquals(accepted.effectiveId(), room.dealDeskId)
+        assertEquals(28_000L, room.salePriceUsd)
+        assertEquals(3_500L, room.dealDeskCreditedDepositUsd)
+        assertEquals(24_500L, room.dealDeskRemainingBalanceUsd())
+        assertEquals("Jul 5, 2025", room.dealDeskPickupDateLabel)
+        assertTrue(room.dealDeskCleanTitleContingency)
+        assertEquals("Clean CA title verified at meetup", room.dealDeskTitleContingencyNote)
+        assertEquals(DealDeskClosingHandoffEngine.HANDOFF_STATUS_LINKED, room.dealDeskHandoffStatus)
+        assertTrue(room.payLaterEnabled)
+        assertEquals(3_500L, room.payLaterDownPaymentUsd)
+        assertEquals(24_500L, room.payLaterFinancedAmountUsd)
+        assertEquals(InstallmentPromissoryNoteEngine.CADENCE_BIWEEKLY, room.payLaterCadence)
+        assertEquals(24, room.payLaterTermMonths)
+        assertTrue(room.payLaterInstallmentAmountUsd > 0L)
+        assertTrue(room.payLaterTotalInstallments > 0)
+
+        // Link back onto Deal Desk appends audit entry and is idempotent for same roomId
+        val linkedDeal = DealDeskEngine.applyLinkClosingRoom(
+            current = accepted,
+            closingRoomId = room.effectiveRoomId(),
+            roomCode = room.roomCode,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            nowMillis = baseNow + 2000L
+        ).getOrThrow()
+        assertEquals(room.effectiveRoomId(), linkedDeal.closingRoomId)
+        assertEquals("CLOSING_ROOM_LINKED", linkedDeal.auditTrail.last().actionType)
+
+        // Same roomId link is idempotent
+        val relinkedSame = DealDeskEngine.applyLinkClosingRoom(
+            current = linkedDeal,
+            closingRoomId = room.effectiveRoomId(),
+            roomCode = room.roomCode,
+            actorUid = "buyer_1",
+            actorName = "Bob B."
+        ).getOrThrow()
+        assertEquals(linkedDeal.auditTrail.size, relinkedSame.auditTrail.size)
+
+        // Different roomId MUST fail
+        assertTrue(
+            DealDeskEngine.applyLinkClosingRoom(
+                current = linkedDeal,
+                closingRoomId = "room_other_999",
+                roomCode = "CR-9999",
+                actorUid = "buyer_1",
+                actorName = "Bob B."
+            ).isFailure
+        )
+
+        // Non-participant cannot open Closing Room
+        assertTrue(
+            DealDeskClosingHandoffEngine.buildClosingRoomFromAcceptedDeal(
+                deal = accepted,
+                listing = sampleListing,
+                actorUid = "intruder_9",
+                originStateCode = "CA",
+                destinationStateCode = "WA"
+            ).isFailure
+        )
+    }
+
+    @Test
+    fun syncingAcceptedDealPreservesExistingClosingProgressAndHandlesTitleCancellation() {
+        val draft = DealOfferDraftInput(
+            proposedPriceUsd = 26_000L,
+            depositAmountUsd = 2_000L,
+            pickupDateEpochMs = baseNow + 4 * 86_400_000L,
+            pickupDateLabel = "Jul 8, 2025",
+            cleanTitleContingency = true,
+            paymentPlanRolloverEnabled = false,
+            expiresAtEpochMs = baseNow + 48 * 3_600_000L
+        )
+        val initial = DealDeskEngine.createInitialOffer(
+            listing = sampleListing,
+            buyerId = "buyer_1",
+            buyerName = "Bob B.",
+            conversationId = "conv_2",
+            input = draft,
+            nowMillis = baseNow
+        ).getOrThrow()
+        val accepted = DealDeskEngine.applyAccept(
+            current = initial,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            nowMillis = baseNow + 1000L
+        ).getOrThrow()
+
+        val existingRoom = ClosingRoom(
+            id = "room_existing_1",
+            roomId = "room_existing_1",
+            roomCode = "CR-CAWA-1234",
+            creatorId = "seller_1",
+            buyerId = "buyer_1",
+            sellerId = "seller_1",
+            participantIds = listOf("seller_1", "buyer_1"),
+            listingId = sampleListing.id,
+            salePriceUsd = 29_500L,
+            completedChecklistIds = listOf("chk_title"),
+            completedSignatureIds = listOf("sig_seller"),
+            roomStatus = ClosingRoomStatus.READY_TO_CLOSE.key
+        )
+
+        assertTrue(DealDeskClosingHandoffEngine.canSyncAcceptedDeal(existingRoom, accepted))
+        val synced = DealDeskClosingHandoffEngine.applyAcceptedDealToRoom(existingRoom, accepted).getOrThrow()
+
+        assertEquals("room_existing_1", synced.effectiveRoomId())
+        assertEquals(26_000L, synced.salePriceUsd)
+        assertEquals(2_000L, synced.dealDeskCreditedDepositUsd)
+        assertEquals(24_000L, synced.dealDeskRemainingBalanceUsd())
+        assertFalse(synced.payLaterEnabled)
+        assertEquals(listOf("chk_title"), synced.completedChecklistIds)
+        assertEquals(listOf("sig_seller"), synced.completedSignatureIds)
+        assertFalse(DealDeskClosingHandoffEngine.canSyncAcceptedDeal(synced, accepted))
+
+        // Cancel under clean-title contingency pauses the linked Closing Room
+        val cancelled = DealDeskEngine.applyCancelTitleContingency(
+            current = accepted.copy(closingRoomId = synced.effectiveRoomId()),
+            actorUid = "buyer_1",
+            actorName = "Bob B.",
+            reason = "Salvage brand found in title check",
+            nowMillis = baseNow + 3000L
+        ).getOrThrow()
+        val pausedRoom = DealDeskClosingHandoffEngine.syncTitleContingencyCancellation(synced, cancelled)
+
+        assertTrue(pausedRoom.isDealDeskTitleCancelled())
+        assertEquals("Salvage brand found in title check", pausedRoom.dealDeskTitleContingencyNote)
+        assertEquals(ClosingRoomStatus.ACTIVE.key, pausedRoom.roomStatus)
+        assertTrue(pausedRoom.nextActionHeadline().contains("title contingency", ignoreCase = true))
+        // Completed progress remains intact for audit trail
+        assertEquals(listOf("chk_title"), pausedRoom.completedChecklistIds)
+    }
+
+    @Test
+    fun dealDeskSheetShowsOpenClosingRoomActionWhenAccepted() {
+        val draft = DealOfferDraftInput(
+            proposedPriceUsd = 27_000L,
+            depositAmountUsd = 3_000L,
+            pickupDateEpochMs = baseNow + 3 * 86_400_000L,
+            pickupDateLabel = "Jul 6, 2025",
+            cleanTitleContingency = true,
+            paymentPlanRolloverEnabled = false,
+            expiresAtEpochMs = baseNow + 48 * 3_600_000L
+        )
+        val initial = DealDeskEngine.createInitialOffer(
+            listing = sampleListing,
+            buyerId = "buyer_1",
+            buyerName = "Bob B.",
+            conversationId = "conv_3",
+            input = draft,
+            nowMillis = baseNow
+        ).getOrThrow()
+        val accepted = DealDeskEngine.applyAccept(
+            current = initial,
+            actorUid = "seller_1",
+            actorName = "Alice M.",
+            nowMillis = baseNow + 1000L
+        ).getOrThrow()
+
+        var openedRoomForDeal: String? = null
+        composeRule.setContent {
+            DriveLocalTheme {
+                DealDeskSheetBody(
+                    listing = sampleListing,
+                    conversationId = "conv_3",
+                    deal = accepted,
+                    currentUserId = "buyer_1",
+                    isOwner = false,
+                    isBusy = false,
+                    editorMode = com.example.ui.components.DealEditorMode.NONE,
+                    onEditorModeChange = {},
+                    onSubmitInitialOffer = {},
+                    onSubmitRevisedOffer = { _, _ -> },
+                    onCounterOffer = { _, _ -> },
+                    onAcceptOffer = { _, _ -> },
+                    onDeclineOffer = { _, _ -> },
+                    onWithdrawOffer = { _, _ -> },
+                    onCancelTitleContingency = { _, _ -> },
+                    onOpenClosingRoom = { openedRoomForDeal = it.effectiveId() },
+                    onDismiss = {},
+                    nowMillis = baseNow + 2000L
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("deal_desk_open_closing_room_button")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Open Synced Closing Room").assertIsDisplayed()
+    }
 }
+

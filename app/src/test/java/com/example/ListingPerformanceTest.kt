@@ -427,4 +427,109 @@ class ListingPerformanceTest {
         composeRule.onNodeWithTag("perf_edit_listing_car_ui").performScrollTo().performClick()
         assertTrue(editClicked)
     }
+
+    @Test
+    fun `price adjustment suggestion uses local comps and daily view velocity without altering listing`() {
+        val sellerCar = makeListing("car_seller", price = 27_500L, createdDaysAgo = 20).copy(
+            latitude = 37.7749,
+            longitude = -122.4194
+        )
+        val comps = listOf(
+            makeListing("comp_1", seller = "other_1", price = 22_000L).copy(latitude = 37.78, longitude = -122.42),
+            makeListing("comp_2", seller = "other_2", price = 23_000L).copy(latitude = 37.76, longitude = -122.41),
+            makeListing("comp_3", seller = "other_3", price = 24_000L).copy(latitude = 37.79, longitude = -122.43)
+        )
+
+        // With < 3 comps -> no price suggestion generated
+        val insufficientDashboard = ListingPerformanceEngine.aggregateDashboard(
+            sellerId = sellerId,
+            myListings = listOf(sellerCar),
+            viewEvents = listOf(viewEvent("car_seller", "b1", daysAgo = 1)),
+            saveEvents = emptyList(),
+            conversations = emptyList(),
+            timeRange = PerformanceTimeRange.SEVEN_DAYS,
+            nowMillis = nowMs,
+            allActiveListings = comps.take(2)
+        )
+        assertEquals(null, insufficientDashboard.items.single().priceAdjustmentSuggestion)
+
+        // With 3 comps and slow traffic -> non-automated range below current asking price
+        val dashboard = ListingPerformanceEngine.aggregateDashboard(
+            sellerId = sellerId,
+            myListings = listOf(sellerCar),
+            viewEvents = listOf(
+                viewEvent("car_seller", "b1", daysAgo = 1),
+                viewEvent("car_seller", "b2", daysAgo = 3)
+            ),
+            saveEvents = emptyList(),
+            conversations = emptyList(),
+            timeRange = PerformanceTimeRange.SEVEN_DAYS,
+            nowMillis = nowMs,
+            allActiveListings = comps + sellerCar
+        )
+
+        val item = dashboard.items.single()
+        val suggestion = requireNotNull(item.priceAdjustmentSuggestion)
+        assertEquals(27_500L, sellerCar.price) // never mutated automatically
+        assertEquals(3, suggestion.comparableCount)
+        assertEquals(23_000L, suggestion.compMedianUsd)
+        assertEquals("Low demand", suggestion.demandLevel)
+        assertTrue(suggestion.suggestedLowUsd <= suggestion.suggestedHighUsd)
+        assertTrue(suggestion.suggestedHighUsd <= 27_500L)
+        assertTrue(suggestion.nonAutomatedDisclaimer.contains("never changed automatically", ignoreCase = true))
+        assertTrue(item.suggestions.any { it.id == "price_comp_car_seller" })
+        assertEquals(2.0 / 7.0, item.dailyViewVelocity, 0.001)
+    }
+
+    @Test
+    fun `dashboard dialog renders price adjustment suggestion card with velocity and review action`() {
+        val sellerCar = makeListing("car_price_ui", price = 27_000L, createdDaysAgo = 20).copy(
+            latitude = 37.7749,
+            longitude = -122.4194
+        )
+        val comps = listOf(
+            makeListing("comp_a", seller = "s1", price = 21_500L).copy(latitude = 37.78, longitude = -122.42),
+            makeListing("comp_b", seller = "s2", price = 22_500L).copy(latitude = 37.76, longitude = -122.41),
+            makeListing("comp_c", seller = "s3", price = 23_500L).copy(latitude = 37.79, longitude = -122.43)
+        )
+        val data = ListingPerformanceEngine.aggregateDashboard(
+            sellerId = sellerId,
+            myListings = listOf(sellerCar),
+            viewEvents = listOf(
+                viewEvent("car_price_ui", "b1", daysAgo = 0),
+                viewEvent("car_price_ui", "b2", daysAgo = 1)
+            ),
+            saveEvents = emptyList(),
+            conversations = emptyList(),
+            timeRange = PerformanceTimeRange.SEVEN_DAYS,
+            nowMillis = nowMs,
+            allActiveListings = comps + sellerCar
+        )
+        var reviewClicked = false
+
+        composeRule.setContent {
+            DriveLocalTheme {
+                ListingPerformanceDashboardDialog(
+                    dashboardState = UiState.Success(data),
+                    selectedRange = PerformanceTimeRange.SEVEN_DAYS,
+                    onSelectRange = {},
+                    onRetry = {},
+                    onEditListing = { reviewClicked = true },
+                    onOpenListing = {},
+                    onOpenInbox = {},
+                    onCreateListing = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("perf_price_suggestion_car_price_ui").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("perf_velocity_car_price_ui").assertIsDisplayed()
+        assertTrue(
+            composeRule.onAllNodesWithText("never changed automatically", substring = true, ignoreCase = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        composeRule.onNodeWithTag("perf_review_price_car_price_ui").performScrollTo().performClick()
+        assertTrue(reviewClicked)
+    }
 }

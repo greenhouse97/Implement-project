@@ -317,17 +317,6 @@ fun ListingMessagingScreen(
         auctions.firstOrNull { it.listingId == listingId }
             ?: car?.let { c -> auctions.firstOrNull { it.vehicleTitle.contains(c.title, ignoreCase = true) } }
     }
-    val matchingClosingRoom = remember(closingRooms, matchingAuction, listingId, mainViewModel.currentUserId) {
-        matchingAuction?.closingRoomId?.let { id ->
-            closingRooms.firstOrNull { it.effectiveRoomId() == id }
-        } ?: closingRooms.firstOrNull { it.listingId == listingId }
-    }
-    val matchingInspection = remember(inspections, listingId, mainViewModel.currentUserId) {
-        inspections.firstOrNull { insp ->
-            insp.listingId == listingId &&
-                (insp.sellerId == mainViewModel.currentUserId || insp.buyerId == mainViewModel.currentUserId)
-        }
-    }
     val expectedDealId = remember(listingId, mainViewModel.currentUserId) {
         DealDeskEngine.resolveDealId(listingId, mainViewModel.currentUserId)
     }
@@ -335,6 +324,21 @@ fun ListingMessagingScreen(
         dealDesks.firstOrNull { deal ->
             deal.effectiveId() == expectedDealId ||
                 (deal.listingId == listingId && deal.buyerId == mainViewModel.currentUserId)
+        }
+    }
+    val matchingClosingRoom = remember(closingRooms, matchingDealDesk, matchingAuction, listingId, mainViewModel.currentUserId) {
+        matchingDealDesk?.closingRoomId?.takeIf { it.isNotBlank() }?.let { id ->
+            closingRooms.firstOrNull { it.effectiveRoomId() == id }
+        } ?: matchingDealDesk?.let { deal ->
+            closingRooms.firstOrNull { it.dealDeskId == deal.effectiveId() }
+        } ?: matchingAuction?.closingRoomId?.let { id ->
+            closingRooms.firstOrNull { it.effectiveRoomId() == id }
+        } ?: closingRooms.firstOrNull { it.listingId == listingId }
+    }
+    val matchingInspection = remember(inspections, listingId, mainViewModel.currentUserId) {
+        inspections.firstOrNull { insp ->
+            insp.listingId == listingId &&
+                (insp.sellerId == mainViewModel.currentUserId || insp.buyerId == mainViewModel.currentUserId)
         }
     }
     val allConversationsList = (conversationsState as? UiState.Success)?.data.orEmpty()
@@ -426,6 +430,13 @@ fun ListingMessagingScreen(
                 sellerId = sale.sellerId,
                 sellerName = sale.sellerName,
                 agreedPriceUsd = sale.agreedPriceUsd,
+                onRoomReady = onReady
+            )
+        },
+        onCreateClosingFromDealDesk = { deal, onReady ->
+            mainViewModel.openOrCreateClosingRoomFromDealDesk(
+                deal = deal,
+                listing = car,
                 onRoomReady = onReady
             )
         },
@@ -694,8 +705,20 @@ fun ChatThreadScreen(
             auctions.firstOrNull { it.vehicleTitle.contains(c.title, ignoreCase = true) }
         }
     }
-    val matchingClosingRoom = remember(closingRooms, matchingAuction, conv?.listingId, conv?.buyerId, conv?.sellerId) {
-        matchingAuction?.closingRoomId?.let { id ->
+    val matchingDealDesk = remember(dealDesks, conv?.listingId, conv?.buyerId, chatViewModel.currentUserId) {
+        val lId = conv?.listingId ?: return@remember null
+        val buyerId = conv.buyerId.ifBlank { chatViewModel.currentUserId }
+        val expectedId = DealDeskEngine.resolveDealId(lId, buyerId)
+        dealDesks.firstOrNull { deal ->
+            deal.effectiveId() == expectedId || (deal.listingId == lId && deal.buyerId == buyerId)
+        }
+    }
+    val matchingClosingRoom = remember(closingRooms, matchingDealDesk, matchingAuction, conv?.listingId, conv?.buyerId, conv?.sellerId) {
+        matchingDealDesk?.closingRoomId?.takeIf { it.isNotBlank() }?.let { id ->
+            closingRooms.firstOrNull { it.effectiveRoomId() == id }
+        } ?: matchingDealDesk?.let { deal ->
+            closingRooms.firstOrNull { it.dealDeskId == deal.effectiveId() }
+        } ?: matchingAuction?.closingRoomId?.let { id ->
             closingRooms.firstOrNull { it.effectiveRoomId() == id }
         } ?: conv?.listingId?.let { lId ->
             closingRooms.firstOrNull { room ->
@@ -709,14 +732,6 @@ fun ChatThreadScreen(
         inspections.firstOrNull { insp ->
             insp.listingId == lId &&
                 (conv.buyerId.isBlank() || insp.buyerId == conv.buyerId)
-        }
-    }
-    val matchingDealDesk = remember(dealDesks, conv?.listingId, conv?.buyerId, chatViewModel.currentUserId) {
-        val lId = conv?.listingId ?: return@remember null
-        val buyerId = conv.buyerId.ifBlank { chatViewModel.currentUserId }
-        val expectedId = DealDeskEngine.resolveDealId(lId, buyerId)
-        dealDesks.firstOrNull { deal ->
-            deal.effectiveId() == expectedId || (deal.listingId == lId && deal.buyerId == buyerId)
         }
     }
     val allConversationsList = (conversationsUi as? UiState.Success)?.data.orEmpty()
@@ -808,6 +823,13 @@ fun ChatThreadScreen(
                 sellerId = sale.sellerId,
                 sellerName = sale.sellerName,
                 agreedPriceUsd = sale.agreedPriceUsd,
+                onRoomReady = onReady
+            )
+        },
+        onCreateClosingFromDealDesk = { deal, onReady ->
+            mainViewModel.openOrCreateClosingRoomFromDealDesk(
+                deal = deal,
+                listing = referencedListing,
                 onRoomReady = onReady
             )
         },
@@ -1022,6 +1044,7 @@ private fun ListingMessagingScaffold(
     onSaveClosingRoom: (ClosingRoom, Boolean, (ClosingRoom) -> Unit) -> Unit = { _, _, _ -> },
     onAcceptAuctionToClosing: (VehicleAuction, (ClosingRoom) -> Unit) -> Unit = { _, _ -> },
     onCreateClosingFromSale: (VehicleSaleConfirmation, (ClosingRoom) -> Unit) -> Unit = { _, _ -> },
+    onCreateClosingFromDealDesk: (DealDeskNegotiation, (ClosingRoom) -> Unit) -> Unit = { _, _ -> },
     onPlaceAuctionBid: (String, Long) -> Unit = { _, _ -> },
     onRsvpAuction: (String) -> Unit = {},
     onSetProxyBid: (String, Long, Boolean) -> Unit = { _, _, _ -> },
@@ -1422,6 +1445,7 @@ private fun ListingMessagingScaffold(
                         auction = matchingAuction,
                         proxyBid = matchingProxyBid,
                         saleConfirmation = saleConfirmation,
+                        dealDeskNegotiation = dealDeskNegotiation,
                         isBusy = closingRoomBusy,
                         onOpenClosingRoom = { room -> handoffClosingRoom = room },
                         onAcceptAuctionToClosing = { targetAuction ->
@@ -1437,6 +1461,11 @@ private fun ListingMessagingScaffold(
                                 onCreateClosingFromSale(activeSale) { room ->
                                     handoffClosingRoom = room
                                 }
+                            }
+                        },
+                        onOpenClosingFromDealDesk = { acceptedDeal ->
+                            onCreateClosingFromDealDesk(acceptedDeal) { room ->
+                                handoffClosingRoom = room
                             }
                         },
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1956,6 +1985,13 @@ private fun ListingMessagingScaffold(
             },
             driveSureInspection = driveSureInspection,
             onOpenDriveSureInspection = { showDriveSureSheet = true },
+            dealDeskNegotiation = dealDeskNegotiation,
+            onOpenDealDesk = if (dealDeskNegotiation != null) {
+                {
+                    handoffClosingRoom = null
+                    showDealDeskSheet = true
+                }
+            } else null,
             onDismiss = { handoffClosingRoom = null }
         )
     }
@@ -2003,6 +2039,14 @@ private fun ListingMessagingScaffold(
             onDeclineOffer = onDeclineDealDeskOffer,
             onWithdrawOffer = onWithdrawDealDeskOffer,
             onCancelTitleContingency = onCancelDealDeskTitleContingency,
+            linkedClosingRoom = closingRoom,
+            closingRoomBusy = closingRoomBusy,
+            onOpenClosingRoom = { acceptedDeal ->
+                showDealDeskSheet = false
+                onCreateClosingFromDealDesk(acceptedDeal) { room ->
+                    handoffClosingRoom = room
+                }
+            },
             onDismiss = { showDealDeskSheet = false }
         )
     }

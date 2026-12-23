@@ -102,6 +102,8 @@ data class ClosingRoom(
     val witness2Name: String = "",
     val confirmedNotPreSigned: Boolean = false,
     val completedChecklistIds: List<String> = emptyList(),
+    val handoverChecklistIds: List<String> = emptyList(),
+    val handoverTimestamps: Map<String, String> = emptyMap(),
     val quizAnswers: Map<String, Int> = emptyMap(),
     val attachedDocSummaries: List<String> = emptyList(),
     val payLaterEnabled: Boolean = false,
@@ -127,6 +129,14 @@ data class ClosingRoom(
     val estimatedMinutesRemaining: Int = 15,
     val billOfSaleGeneratedAt: String? = null,
     val roomStatus: String = ClosingRoomStatus.ACTIVE.key,
+    val dealDeskId: String? = null,
+    val dealDeskVersionNumber: Int? = null,
+    val dealDeskAgreedPriceUsd: Long? = null,
+    val dealDeskCreditedDepositUsd: Long? = null,
+    val dealDeskPickupDateLabel: String? = null,
+    val dealDeskCleanTitleContingency: Boolean = false,
+    val dealDeskTitleContingencyNote: String? = null,
+    val dealDeskHandoffStatus: String? = null,
     @ServerTimestamp
     val createdAt: Timestamp? = null,
     @ServerTimestamp
@@ -135,6 +145,20 @@ data class ClosingRoom(
     fun isPayLaterDeal(): Boolean =
         payLaterEnabled || (payLaterFinancedAmountUsd > 0L)
     fun effectiveRoomId(): String = id.ifBlank { roomId }
+
+    fun hasDealDeskLink(): Boolean = !dealDeskId.isNullOrBlank()
+
+    fun isDealDeskTitleCancelled(): Boolean =
+        dealDeskHandoffStatus.equals(DealDeskStatus.CANCELLED_TITLE_CONTINGENCY.key, ignoreCase = true)
+
+    fun dealDeskRemainingBalanceUsd(): Long? {
+        val agreed = dealDeskAgreedPriceUsd ?: return null
+        val deposit = (dealDeskCreditedDepositUsd ?: 0L).coerceIn(0L, agreed)
+        return (agreed - deposit).coerceAtLeast(0L)
+    }
+
+    fun handoverCompletedCount(): Int =
+        handoverChecklistIds.distinct().size
 
     fun effectiveStatus(): ClosingRoomStatus = ClosingRoomStatus.fromKey(roomStatus)
 
@@ -158,6 +182,7 @@ data class ClosingRoom(
         buyerId.isNotBlank() && sellerId.isNotBlank() && participantIds.size >= 2
 
     fun nextActionHeadline(): String = when {
+        isDealDeskTitleCancelled() -> "Paused — Deal Desk cancelled (title contingency)"
         effectiveStatus() == ClosingRoomStatus.COMPLETED -> "Closing Packet & Bill of Sale Complete"
         remainingSignatures > 0 -> "$remainingSignatures signature${if (remainingSignatures == 1) "" else "s"} pending"
         billOfSaleGeneratedAt.isNullOrBlank() -> "Ready to export State Bill of Sale & Binder"

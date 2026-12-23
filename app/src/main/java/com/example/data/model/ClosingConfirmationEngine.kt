@@ -405,3 +405,343 @@ object ClosingConfirmationEngine {
         }
     }
 }
+
+/**
+ * Pure state-transition engine connecting accepted Deal Desk negotiations directly into
+ * live buyer/seller Closing Rooms while preserving deposit credits, rollover plans,
+ * existing closing progress, and clean-title contingency cancellations.
+ */
+object DealDeskClosingHandoffEngine {
+    const val HANDOFF_STATUS_LINKED = "LINKED"
+    const val HANDOFF_STATUS_CANCELLED_TITLE_CONTINGENCY = "CANCELLED_TITLE_CONTINGENCY"
+
+    fun canOpenOrLinkClosingRoom(
+        deal: DealDeskNegotiation?,
+        actorUid: String
+    ): Boolean = deal != null && deal.canUserOpenClosingRoom(actorUid)
+
+    fun canSyncAcceptedDeal(
+        room: ClosingRoom,
+        deal: DealDeskNegotiation?
+    ): Boolean {
+        if (deal == null || deal.statusEnum() != DealDeskStatus.ACCEPTED) return false
+        return room.dealDeskId != deal.effectiveId() ||
+            room.dealDeskVersionNumber != deal.currentVersionNumber ||
+            room.dealDeskAgreedPriceUsd != deal.proposedPriceUsd ||
+            room.dealDeskCreditedDepositUsd != deal.depositAmountUsd ||
+            room.dealDeskPickupDateLabel != deal.pickupDateLabel.ifBlank { null } ||
+            room.dealDeskCleanTitleContingency != deal.cleanTitleContingency ||
+            room.dealDeskHandoffStatus != HANDOFF_STATUS_LINKED
+    }
+
+    fun buildClosingRoomFromAcceptedDeal(
+        deal: DealDeskNegotiation,
+        listing: CarListing?,
+        actorUid: String,
+        originStateCode: String,
+        destinationStateCode: String,
+        existingRoom: ClosingRoom? = null
+    ): Result<ClosingRoom> {
+        if (deal.statusEnum() != DealDeskStatus.ACCEPTED) {
+            return Result.failure(
+                IllegalStateException("Only accepted Deal Desk offers can be handed off to a Closing Room.")
+            )
+        }
+        if (!deal.participates(actorUid)) {
+            return Result.failure(
+                IllegalStateException("Only the buyer or seller on this Deal Desk offer can open its Closing Room.")
+            )
+        }
+
+        val dealId = deal.effectiveId()
+        val safePrice = deal.proposedPriceUsd.coerceAtLeast(DealDeskEngine.MIN_PRICE_USD)
+        val safeDeposit = deal.depositAmountUsd.coerceIn(0L, safePrice)
+        val remainingBalance = (safePrice - safeDeposit).coerceAtLeast(0L)
+        val cleanCadence = deal.cadence.takeIf { it in InstallmentPromissoryNoteEngine.VALID_CADENCES }
+            ?: InstallmentPromissoryNoteEngine.CADENCE_MONTHLY
+        val cleanTermMonths = deal.termMonths.coerceIn(1, 84)
+
+        val rolloverSchedule = if (deal.paymentPlanRolloverEnabled && remainingBalance > 0L) {
+            InstallmentPromissoryNoteEngine.calculateSchedule(
+                vehiclePriceUsd = safePrice,
+                downPaymentUsd = safeDeposit,
+                termMonths = cleanTermMonths,
+                cadence = cleanCadence,
+                cureGraceDays = existingRoom?.payLaterCureGraceDays?.takeIf {
+                    it in InstallmentPromissoryNoteEngine.VALID_CURE_GRACE_DAYS
+                } ?: 7,
+                startEpochMillis = deal.pickupDateEpochMs.takeIf { it > 0L }
+                    ?: deal.acceptedAtEpochMs
+                    ?: System.currentTimeMillis()
+            )
+        } else {
+            null
+        }
+
+        if (existingRoom != null) {
+            return Result.success(
+                applyTermsToRoom(
+                    room = existingRoom,
+                    deal = deal,
+                    safePrice = safePrice,
+                    safeDeposit = safeDeposit,
+                    rolloverSchedule = rolloverSchedule,
+                    cleanTermMonths = cleanTermMonths,
+                    cleanCadence = cleanCadence
+                )
+            )
+        }
+
+        val targetRoomId = deal.closingRoomId?.takeIf { it.isNotBlank() }
+            ?: deal.deterministicClosingRoomId()
+        val safeOrigin = JurisdictionRegistrationEngine.stateRule(originStateCode).stateCode
+        val safeDest = JurisdictionRegistrationEngine.stateRule(destinationStateCode).stateCode
+        val resolvedTitle = deal.vehicleTitle.trim().ifBlank {
+            listing?.let {
+                if (it.year > 0L && !it.title.startsWith(it.year.toString())) "${it.year} ${it.title}" else it.title
+            } ?: "Vehicle Sale"
+        }
+        val resolvedVin = deal.vehicleVin?.trim()?.takeIf { it.isNotEmpty() }
+            ?: listing?.vin?.trim().orEmpty()
+        val resolvedMiles = listing?.mileage ?: 42_500L
+
+        val baseRoom = ClosingRoom(
+            id = targetRoomId,
+            roomId = targetRoomId,
+            roomCode = ClosingRoom.buildRoomCode(safeOrigin, safeDest, targetRoomId),
+            creatorId = actorUid,
+            buyerId = deal.buyerId,
+            sellerId = deal.sellerId,
+            participantIds = ClosingRoom.resolveParticipants(actorUid, deal.buyerId, deal.sellerId),
+            listingId = deal.listingId.takeIf { it.isNotBlank() },
+            originStateCode = safeOrigin,
+            destinationStateCode = safeDest,
+            vehicleTitle = resolvedTitle.take(140),
+            vin = resolvedVin.take(32),
+            odometerMiles = resolvedMiles.coerceIn(0L, 2_000_000L),
+            salePriceUsd = safePrice,
+            buyerName = deal.buyerName.ifBlank { "Buyer" }.take(80),
+            sellerName = deal.sellerName.ifBlank { "Seller" }.take(80),
+            completionPercent = 15,
+            remainingSignatures = 2,
+            estimatedMinutesRemaining = 12,
+            roomStatus = ClosingRoomStatus.ACTIVE.key
+        )
+
+        return Result.success(
+            applyTermsToRoom(
+                room = baseRoom,
+                deal = deal,
+                safePrice = safePrice,
+                safeDeposit = safeDeposit,
+                rolloverSchedule = rolloverSchedule,
+                cleanTermMonths = cleanTermMonths,
+                cleanCadence = cleanCadence
+            ).copy(dealDeskId = dealId)
+        )
+    }
+
+    fun applyAcceptedDealToRoom(
+        currentRoom: ClosingRoom,
+        deal: DealDeskNegotiation
+    ): Result<ClosingRoom> {
+        if (deal.statusEnum() != DealDeskStatus.ACCEPTED) {
+            return Result.failure(
+                IllegalStateException("Only accepted Deal Desk terms can be synced into a Closing Room.")
+            )
+        }
+        val safePrice = deal.proposedPriceUsd.coerceAtLeast(DealDeskEngine.MIN_PRICE_USD)
+        val safeDeposit = deal.depositAmountUsd.coerceIn(0L, safePrice)
+        val remainingBalance = (safePrice - safeDeposit).coerceAtLeast(0L)
+        val cleanCadence = deal.cadence.takeIf { it in InstallmentPromissoryNoteEngine.VALID_CADENCES }
+            ?: InstallmentPromissoryNoteEngine.CADENCE_MONTHLY
+        val cleanTermMonths = deal.termMonths.coerceIn(1, 84)
+        val rolloverSchedule = if (deal.paymentPlanRolloverEnabled && remainingBalance > 0L) {
+            InstallmentPromissoryNoteEngine.calculateSchedule(
+                vehiclePriceUsd = safePrice,
+                downPaymentUsd = safeDeposit,
+                termMonths = cleanTermMonths,
+                cadence = cleanCadence,
+                cureGraceDays = currentRoom.payLaterCureGraceDays.takeIf {
+                    it in InstallmentPromissoryNoteEngine.VALID_CURE_GRACE_DAYS
+                } ?: 7,
+                startEpochMillis = deal.pickupDateEpochMs.takeIf { it > 0L }
+                    ?: deal.acceptedAtEpochMs
+                    ?: System.currentTimeMillis()
+            )
+        } else {
+            null
+        }
+        return Result.success(
+            applyTermsToRoom(
+                room = currentRoom,
+                deal = deal,
+                safePrice = safePrice,
+                safeDeposit = safeDeposit,
+                rolloverSchedule = rolloverSchedule,
+                cleanTermMonths = cleanTermMonths,
+                cleanCadence = cleanCadence
+            )
+        )
+    }
+
+    fun syncTitleContingencyCancellation(
+        currentRoom: ClosingRoom,
+        deal: DealDeskNegotiation
+    ): ClosingRoom {
+        if (deal.statusEnum() != DealDeskStatus.CANCELLED_TITLE_CONTINGENCY) return currentRoom
+        if (currentRoom.dealDeskId != deal.effectiveId() && currentRoom.effectiveRoomId() != deal.closingRoomId) {
+            return currentRoom
+        }
+        return currentRoom.copy(
+            dealDeskId = deal.effectiveId(),
+            dealDeskVersionNumber = deal.currentVersionNumber,
+            dealDeskHandoffStatus = HANDOFF_STATUS_CANCELLED_TITLE_CONTINGENCY,
+            dealDeskTitleContingencyNote = deal.cancellationReason?.trim()?.take(240)
+                ?: currentRoom.dealDeskTitleContingencyNote,
+            roomStatus = if (currentRoom.effectiveStatus() == ClosingRoomStatus.COMPLETED) {
+                currentRoom.roomStatus
+            } else {
+                ClosingRoomStatus.ACTIVE.key
+            }
+        )
+    }
+
+    private fun applyTermsToRoom(
+        room: ClosingRoom,
+        deal: DealDeskNegotiation,
+        safePrice: Long,
+        safeDeposit: Long,
+        rolloverSchedule: PromissorySchedule?,
+        cleanTermMonths: Int,
+        cleanCadence: String
+    ): ClosingRoom {
+        val paymentMethod = when {
+            rolloverSchedule != null -> "PROMISSORY_NOTE_INSTALLMENTS"
+            room.paymentMethodName == "PROMISSORY_NOTE_INSTALLMENTS" -> ClosingPaymentMethod.CASHIERS_CHECK.name
+            else -> room.paymentMethodName
+        }
+        val effectiveNoteCode = if (rolloverSchedule != null) {
+            room.payLaterNoteAgreementCode?.takeIf { it.isNotBlank() } ?: rolloverSchedule.agreementCode
+        } else {
+            room.payLaterNoteAgreementCode
+        }
+        return room.copy(
+            listingId = room.listingId?.takeIf { it.isNotBlank() } ?: deal.listingId.takeIf { it.isNotBlank() },
+            vehicleTitle = room.vehicleTitle.ifBlank { deal.vehicleTitle.trim() }.take(140),
+            vin = room.vin.ifBlank { deal.vehicleVin?.trim().orEmpty() }.take(32),
+            salePriceUsd = safePrice,
+            buyerName = room.buyerName.ifBlank { deal.buyerName.ifBlank { "Buyer" } }.take(80),
+            sellerName = room.sellerName.ifBlank { deal.sellerName.ifBlank { "Seller" } }.take(80),
+            paymentMethodName = paymentMethod,
+            payLaterEnabled = rolloverSchedule != null,
+            payLaterDownPaymentUsd = if (rolloverSchedule != null) rolloverSchedule.downPaymentUsd else safeDeposit,
+            payLaterFinancedAmountUsd = rolloverSchedule?.financedAmountUsd ?: 0L,
+            payLaterTermMonths = rolloverSchedule?.termMonths ?: cleanTermMonths,
+            payLaterCadence = rolloverSchedule?.cadence ?: cleanCadence,
+            payLaterInstallmentAmountUsd = rolloverSchedule?.regularInstallmentUsd ?: 0L,
+            payLaterTotalInstallments = rolloverSchedule?.totalInstallments ?: 36,
+            payLaterCureGraceDays = rolloverSchedule?.cureGraceDays ?: room.payLaterCureGraceDays.coerceIn(1, 30),
+            payLaterNoteAgreementCode = effectiveNoteCode,
+            dealDeskId = deal.effectiveId(),
+            dealDeskVersionNumber = deal.currentVersionNumber,
+            dealDeskAgreedPriceUsd = safePrice,
+            dealDeskCreditedDepositUsd = safeDeposit,
+            dealDeskPickupDateLabel = deal.pickupDateLabel.trim().take(60).takeIf { it.isNotEmpty() },
+            dealDeskCleanTitleContingency = deal.cleanTitleContingency,
+            dealDeskTitleContingencyNote = deal.titleContingencyNote.trim().take(240).takeIf { it.isNotEmpty() },
+            dealDeskHandoffStatus = HANDOFF_STATUS_LINKED
+        )
+    }
+}
+
+data class PhysicalHandoverCheckItem(
+    val id: String,
+    val stepNumber: Int,
+    val title: String,
+    val subtitle: String,
+    val guidance: String
+)
+
+object PhysicalHandoverChecklistEngine {
+    const val MAX_HANDOVER_ITEMS = 20
+
+    val STEPS: List<PhysicalHandoverCheckItem> = listOf(
+        PhysicalHandoverCheckItem(
+            id = "VIN_ODOMETER_CHECK",
+            stepNumber = 1,
+            title = "Match VIN & Odometer",
+            subtitle = "Confirm dashboard & door-jamb VIN matches title",
+            guidance = "Compare every character on the windshield plate, driver door jamb, and paper title. Read the live odometer together."
+        ),
+        PhysicalHandoverCheckItem(
+            id = "SELLER_ID_VERIFIED",
+            stepNumber = 2,
+            title = "Verify Seller Photo ID",
+            subtitle = "Name on ID matches printed owner on title",
+            guidance = "Check a government photo ID in person to verify the seller matches the registered owner name (or notarized power of attorney)."
+        ),
+        PhysicalHandoverCheckItem(
+            id = "TITLE_LIEN_RELEASE",
+            stepNumber = 3,
+            title = "Verify Clean Title or Lien Release",
+            subtitle = "No active undisclosed lienholder on title",
+            guidance = "Inspect the lienholder section. If a bank is listed, confirm an original signed lien release letter is attached."
+        ),
+        PhysicalHandoverCheckItem(
+            id = "TITLE_ASSIGNMENT_SIGNED",
+            stepNumber = 4,
+            title = "Complete Assignment of Title",
+            subtitle = "Date, mileage, buyer name, and seller signature filled in",
+            guidance = "Complete ink fields carefully without crossing out entries. Complete notarization first if required by your state."
+        ),
+        PhysicalHandoverCheckItem(
+            id = "BILL_OF_SALE_EXCHANGED",
+            stepNumber = 5,
+            title = "Exchange Signed Bill of Sale",
+            subtitle = "Both buyer and seller keep signed copies",
+            guidance = "Confirm both parties hold a signed copy showing final price, date, VIN, and odometer disclosure before leaving."
+        ),
+        PhysicalHandoverCheckItem(
+            id = "KEYS_HANDED_OVER",
+            stepNumber = 6,
+            title = "Transfer Keys, Fobs & Manuals",
+            subtitle = "All keys, spares, lock codes, and service records handed off",
+            guidance = "Test primary and spare key fobs on the vehicle, confirm wheel-lock key/charging cable if applicable, and remove personal plates if required."
+        )
+    )
+
+    private val validIds: Set<String> = STEPS.map { it.id }.toSet()
+
+    fun toggleItem(
+        completedIds: Set<String>,
+        timestamps: Map<String, String>,
+        itemId: String,
+        actorLabel: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Pair<Set<String>, Map<String, String>> {
+        if (itemId !in validIds) return completedIds to timestamps
+        return if (itemId in completedIds) {
+            (completedIds - itemId) to (timestamps - itemId)
+        } else {
+            val formattedTime = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.US)
+                .format(java.util.Date(nowMillis))
+            val tag = actorLabel.trim().take(12).ifBlank { "Party" }
+            val stamp = "$tag · $formattedTime".take(40)
+            (completedIds + itemId) to (timestamps + (itemId to stamp))
+        }
+    }
+
+    fun completedCount(completedIds: Collection<String>): Int =
+        completedIds.asSequence().filter { it in validIds }.distinct().count()
+
+    fun progressPercent(completedIds: Collection<String>): Int {
+        if (STEPS.isEmpty()) return 0
+        return ((completedCount(completedIds) * 100) / STEPS.size).coerceIn(0, 100)
+    }
+
+    fun isComplete(completedIds: Collection<String>): Boolean =
+        completedCount(completedIds) == STEPS.size
+}
+
+

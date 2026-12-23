@@ -1664,10 +1664,9 @@ service cloud.firestore {
     }
 
     function isValidClosingRoomBase(data, roomId) {
-      return isValidId(data.roomId) &&
-             data.roomId == roomId &&
+      return data.roomId == roomId &&
              data.roomCode is string && data.roomCode.size() <= 40 &&
-             isValidId(data.creatorId) &&
+             data.creatorId is string && data.creatorId.size() >= 1 && data.creatorId.size() <= 128 &&
              data.buyerId is string && data.buyerId.size() <= 128 &&
              data.sellerId is string && data.sellerId.size() <= 128 &&
              data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 2 &&
@@ -1685,40 +1684,50 @@ service cloud.firestore {
 
     function isValidClosingRoomSignaturesAndNotary(data) {
       return data.completedPaymentIds is list && data.completedPaymentIds.size() <= 100 &&
-             (!('buyerSentPaymentIds' in data) || (data.buyerSentPaymentIds is list && data.buyerSentPaymentIds.size() <= 100)) &&
-             (!('sellerConfirmedPaymentIds' in data) || (data.sellerConfirmedPaymentIds is list && data.sellerConfirmedPaymentIds.size() <= 100)) &&
-             (!('paymentReferenceNotes' in data) || (data.paymentReferenceNotes is map && data.paymentReferenceNotes.size() <= 100)) &&
+             data.get('buyerSentPaymentIds', []).size() <= 100 &&
+             data.get('sellerConfirmedPaymentIds', []).size() <= 100 &&
+             data.get('paymentReferenceNotes', {}).size() <= 100 &&
              data.completedSignatureIds is list && data.completedSignatureIds.size() <= 20 &&
              data.coSignerRequired is bool &&
              data.coSignerRoleName in ['CO_BUYER', 'GUARANTOR', 'CO_OWNER', 'PARENT_CUSTODIAN'] &&
              data.coSignerStatusName in ['NOT_REQUIRED', 'PENDING_INVITE', 'SENT', 'SIGNED_APPROVED'] &&
              data.notaryModeName in ['NOT_REQUIRED', 'MANDATORY_NOTARY', 'NOTARY_OR_TWO_WITNESSES'] &&
-             data.completedChecklistIds is list && data.completedChecklistIds.size() <= 30;
+             data.completedChecklistIds is list && data.completedChecklistIds.size() <= 30 &&
+             data.get('handoverChecklistIds', []) is list && data.get('handoverChecklistIds', []).size() <= 20 &&
+             data.get('handoverTimestamps', {}) is map && data.get('handoverTimestamps', {}).size() <= 20;
     }
 
     function isValidClosingRoomPayLaterAndProgress(data) {
-      return (!('payLaterEnabled' in data) || data.payLaterEnabled is bool) &&
-             (!('payLaterFinancedAmountUsd' in data) || (data.payLaterFinancedAmountUsd is int && data.payLaterFinancedAmountUsd >= 0 && data.payLaterFinancedAmountUsd <= data.salePriceUsd)) &&
-             (!('payLaterTermMonths' in data) || (data.payLaterTermMonths is int && data.payLaterTermMonths >= 1 && data.payLaterTermMonths <= 84)) &&
-             (!('payLaterCadence' in data) || data.payLaterCadence in ['Monthly', 'Every 2 Weeks', 'Weekly']) &&
-             (!('payLaterNoteAgreementCode' in data) || data.payLaterNoteAgreementCode == null || (data.payLaterNoteAgreementCode is string && data.payLaterNoteAgreementCode.size() <= 60)) &&
-             (!('buyerNoteTypedSig' in data) || (data.buyerNoteTypedSig is string && data.buyerNoteTypedSig.size() <= 80)) &&
-             (!('buyerNoteSignedAt' in data) || data.buyerNoteSignedAt == null || (data.buyerNoteSignedAt is string && data.buyerNoteSignedAt.size() <= 40)) &&
-             (!('buyerNoteIntentAttested' in data) || data.buyerNoteIntentAttested is bool) &&
-             (!('sellerNoteTypedSig' in data) || (data.sellerNoteTypedSig is string && data.sellerNoteTypedSig.size() <= 80)) &&
-             (!('sellerNoteSignedAt' in data) || data.sellerNoteSignedAt == null || (data.sellerNoteSignedAt is string && data.sellerNoteSignedAt.size() <= 40)) &&
-             (!('sellerNoteIntentAttested' in data) || data.sellerNoteIntentAttested is bool) &&
+      return data.get('payLaterEnabled', false) is bool &&
+             data.get('payLaterFinancedAmountUsd', 0) >= 0 &&
+             data.get('payLaterFinancedAmountUsd', 0) <= data.salePriceUsd &&
+             data.get('payLaterTermMonths', 12) >= 1 && data.get('payLaterTermMonths', 12) <= 84 &&
+             data.get('payLaterCadence', 'Monthly') in ['Monthly', 'Every 2 Weeks', 'Weekly'] &&
+             data.get('buyerNoteTypedSig', '') is string && data.get('buyerNoteTypedSig', '').size() <= 80 &&
+             data.get('sellerNoteTypedSig', '') is string && data.get('sellerNoteTypedSig', '').size() <= 80 &&
              data.completionPercent is int && data.completionPercent >= 0 && data.completionPercent <= 100 &&
              data.remainingSignatures is int && data.remainingSignatures >= 0 &&
              data.roomStatus in ['ACTIVE', 'READY_TO_CLOSE', 'COMPLETED'] &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidClosingRoomDealDesk(data) {
+      return (data.get('dealDeskId', null) == null || isValidId(data.dealDeskId)) &&
+             (data.get('dealDeskVersionNumber', null) == null || (data.dealDeskVersionNumber is int && data.dealDeskVersionNumber >= 1 && data.dealDeskVersionNumber <= 100)) &&
+             (data.get('dealDeskAgreedPriceUsd', null) == null || (data.dealDeskAgreedPriceUsd is int && data.dealDeskAgreedPriceUsd >= 0 && data.dealDeskAgreedPriceUsd <= 10000000)) &&
+             (data.get('dealDeskCreditedDepositUsd', null) == null || (data.dealDeskCreditedDepositUsd is int && data.dealDeskCreditedDepositUsd >= 0 && data.dealDeskCreditedDepositUsd <= data.salePriceUsd)) &&
+             (data.get('dealDeskPickupDateLabel', null) == null || (data.dealDeskPickupDateLabel is string && data.dealDeskPickupDateLabel.size() <= 60)) &&
+             data.get('dealDeskCleanTitleContingency', false) is bool &&
+             (data.get('dealDeskTitleContingencyNote', null) == null || (data.dealDeskTitleContingencyNote is string && data.dealDeskTitleContingencyNote.size() <= 240)) &&
+             (data.get('dealDeskHandoffStatus', null) == null || data.dealDeskHandoffStatus in ['LINKED', 'CANCELLED_TITLE_CONTINGENCY']);
     }
 
     function isValidClosingRoom(data, roomId) {
       return isValidClosingRoomBase(data, roomId) &&
              isValidClosingRoomSignaturesAndNotary(data) &&
-             isValidClosingRoomPayLaterAndProgress(data);
+             isValidClosingRoomPayLaterAndProgress(data) &&
+             isValidClosingRoomDealDesk(data);
     }
 
     // 9. Persistent Live-Synced Title Closing Rooms (participant-scoped across buyer & seller)
@@ -1733,9 +1742,9 @@ service cloud.firestore {
 
       allow create: if isSignedIn() &&
                        isValidId(roomId) &&
-                       incoming().creatorId == request.auth.uid &&
-                       request.auth.uid in incoming().participantIds &&
-                       incoming().keys().hasOnly([
+                       request.resource.data.creatorId == request.auth.uid &&
+                       request.auth.uid in request.resource.data.participantIds &&
+                       request.resource.data.keys().hasOnly([
                          'roomId', 'roomCode', 'creatorId', 'buyerId', 'sellerId', 'participantIds',
                          'listingId', 'originStateCode', 'destinationStateCode', 'vehicleTitle', 'vin',
                          'odometerMiles', 'odometerBrand', 'salePriceUsd', 'buyerName', 'sellerName',
@@ -1747,40 +1756,51 @@ service cloud.firestore {
                          'coSignerStatusName', 'coSignerTypedSig', 'coSignerApprovalCode', 'coSignerApprovedAt',
                          'notaryModeName', 'notaryName', 'commissionExpiry',
                          'witness1Name', 'witness2Name', 'confirmedNotPreSigned',
-                         'completedChecklistIds', 'quizAnswers', 'attachedDocSummaries',
+                         'completedChecklistIds', 'handoverChecklistIds', 'handoverTimestamps',
+                         'quizAnswers', 'attachedDocSummaries',
                          'payLaterEnabled', 'payLaterDownPaymentUsd', 'payLaterFinancedAmountUsd',
                          'payLaterTermMonths', 'payLaterCadence', 'payLaterInstallmentAmountUsd',
                          'payLaterTotalInstallments', 'payLaterCureGraceDays', 'payLaterNoteAgreementCode',
                          'buyerNoteTypedSig', 'buyerNoteSignedAt', 'buyerNoteIntentAttested',
                          'sellerNoteTypedSig', 'sellerNoteSignedAt', 'sellerNoteIntentAttested',
                          'completionPercent', 'remainingSignatures', 'estimatedMinutesRemaining',
-                         'billOfSaleGeneratedAt', 'roomStatus', 'createdAt', 'updatedAt'
+                         'billOfSaleGeneratedAt', 'roomStatus',
+                         'dealDeskId', 'dealDeskVersionNumber', 'dealDeskAgreedPriceUsd',
+                         'dealDeskCreditedDepositUsd', 'dealDeskPickupDateLabel',
+                         'dealDeskCleanTitleContingency', 'dealDeskTitleContingencyNote',
+                         'dealDeskHandoffStatus',
+                         'createdAt', 'updatedAt'
                        ]) &&
-                       isValidClosingRoom(incoming(), roomId);
+                       isValidClosingRoom(request.resource.data, roomId);
 
       allow update: if isSignedIn() &&
                        isValidId(roomId) &&
-                       request.auth.uid in existing().participantIds &&
-                       incoming().diff(existing()).addedKeys().hasOnly([
+                       request.auth.uid in resource.data.participantIds &&
+                       request.resource.data.roomId == resource.data.roomId &&
+                       request.resource.data.creatorId == resource.data.creatorId &&
+                       request.resource.data.roomCode == resource.data.roomCode &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       (
+                         request.auth.uid == resource.data.creatorId ||
+                         (
+                           request.resource.data.buyerId == resource.data.buyerId &&
+                           request.resource.data.sellerId == resource.data.sellerId &&
+                           request.resource.data.participantIds == resource.data.participantIds
+                         )
+                       ) &&
+                       request.resource.data.diff(resource.data).addedKeys().hasOnly([
                          'listingId', 'coSignerApprovalCode', 'coSignerApprovedAt', 'billOfSaleGeneratedAt',
                          'payLaterNoteAgreementCode',
                          'buyerSentPaymentIds', 'sellerConfirmedPaymentIds', 'paymentReferenceNotes',
                          'buyerNoteTypedSig', 'buyerNoteSignedAt', 'buyerNoteIntentAttested',
-                         'sellerNoteTypedSig', 'sellerNoteSignedAt', 'sellerNoteIntentAttested'
+                         'sellerNoteTypedSig', 'sellerNoteSignedAt', 'sellerNoteIntentAttested',
+                         'handoverChecklistIds', 'handoverTimestamps',
+                         'dealDeskId', 'dealDeskVersionNumber', 'dealDeskAgreedPriceUsd',
+                         'dealDeskCreditedDepositUsd', 'dealDeskPickupDateLabel',
+                         'dealDeskCleanTitleContingency', 'dealDeskTitleContingencyNote',
+                         'dealDeskHandoffStatus'
                        ]) &&
-                       isValidClosingRoom(incoming(), roomId) &&
-                       incoming().roomId == existing().roomId &&
-                       incoming().creatorId == existing().creatorId &&
-                       incoming().roomCode == existing().roomCode &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         request.auth.uid == existing().creatorId ||
-                         (
-                           incoming().buyerId == existing().buyerId &&
-                           incoming().sellerId == existing().sellerId &&
-                           incoming().participantIds == existing().participantIds
-                         )
-                       );
+                       isValidClosingRoom(request.resource.data, roomId);
 
       allow delete: if isSignedIn() &&
                        isValidId(roomId) &&
@@ -2156,6 +2176,7 @@ service cloud.firestore {
              (!('acceptedAt' in d) || d.acceptedAt == null) &&
              (!('acceptedAtEpochMs' in d) || d.acceptedAtEpochMs == null) &&
              (!('cancellationReason' in d) || d.cancellationReason == null) &&
+             (!('closingRoomId' in d) || d.closingRoomId == null) &&
              isValidTimestamp(d.createdAt) &&
              isValidDealDeskVersionTerms(d);
     }
@@ -2238,6 +2259,18 @@ service cloud.firestore {
              );
     }
 
+    function isValidDealDeskLinkClosingRoom(o, n) {
+      return o.status == 'ACCEPTED' &&
+             n.status == 'ACCEPTED' &&
+             n.diff(o).affectedKeys().hasOnly([
+               'closingRoomId', 'lastActorUid', 'lastActorName', 'lastActorRole', 'auditTrail', 'updatedAt'
+             ]) &&
+             ('closingRoomId' in n) &&
+             isValidId(n.closingRoomId) &&
+             (o.get('closingRoomId', null) == null || o.closingRoomId == n.closingRoomId) &&
+             n.updatedAt is timestamp && n.updatedAt <= request.time;
+    }
+
     match /dealDesks/{dealId} {
       allow get: if isSignedIn() &&
                     isValidId(dealId) && (
@@ -2271,7 +2304,7 @@ service cloud.firestore {
                          'expiresAtEpochMs', 'expiresAtLabel', 'lastActorUid', 'lastActorName', 'lastActorRole',
                          'responseNote', 'cancellationReason',
                          'acceptedByUid', 'acceptedByName', 'acceptedByRole', 'acceptedAt', 'acceptedAtEpochMs',
-                         'versions', 'auditTrail', 'createdAt', 'updatedAt'
+                         'closingRoomId', 'versions', 'auditTrail', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidDealDeskCreatePayload(request.resource.data, dealId) &&
                        exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId)) &&
@@ -2281,13 +2314,37 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidId(dealId) &&
                        request.auth.uid in resource.data.participantIds &&
+                       resource.data.status == 'ACCEPTED' &&
+                       request.resource.data.status == 'ACCEPTED' &&
                        isValidDealDeskImmutableAndAudit(resource.data, request.resource.data, dealId) &&
-                       isValidDealDeskVersionTerms(request.resource.data) &&
-                       (
-                         isValidDealDeskAccept(resource.data, request.resource.data) ||
-                         isValidDealDeskCounterOrRevise(resource.data, request.resource.data) ||
-                         isValidDealDeskCloseOrCancel(resource.data, request.resource.data)
-                       );
+                       isValidDealDeskLinkClosingRoom(resource.data, request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       request.auth.uid in resource.data.participantIds &&
+                       request.resource.data.status == 'ACCEPTED' &&
+                       resource.data.status != 'ACCEPTED' &&
+                       isValidDealDeskImmutableAndAudit(resource.data, request.resource.data, dealId) &&
+                       isValidDealDeskAccept(resource.data, request.resource.data) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       request.auth.uid in resource.data.participantIds &&
+                       request.resource.data.status in ['COUNTERED', 'PROPOSED'] &&
+                       isValidDealDeskImmutableAndAudit(resource.data, request.resource.data, dealId) &&
+                       isValidDealDeskCounterOrRevise(resource.data, request.resource.data) &&
+                       isValidDealDeskVersionTerms(request.resource.data);
+
+      allow update: if isSignedIn() &&
+                       isValidId(dealId) &&
+                       request.auth.uid in resource.data.participantIds &&
+                       request.resource.data.status in ['DECLINED', 'WITHDRAWN', 'CANCELLED_TITLE_CONTINGENCY'] &&
+                       isValidDealDeskImmutableAndAudit(resource.data, request.resource.data, dealId) &&
+                       isValidDealDeskCloseOrCancel(resource.data, request.resource.data) &&
+                       request.resource.data.updatedAt is timestamp &&
+                       request.resource.data.updatedAt <= request.time;
 
       allow delete: if false;
     }

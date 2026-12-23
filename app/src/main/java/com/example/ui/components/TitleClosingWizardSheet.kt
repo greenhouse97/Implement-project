@@ -119,11 +119,16 @@ import com.example.data.model.ClosingWizardProgressCalculator
 import com.example.data.model.CoSignerApprovalRecord
 import com.example.data.model.CoSignerRole
 import com.example.data.model.Conversation
+import com.example.data.model.DealDeskClosingHandoffEngine
+import com.example.data.model.DealDeskEngine
+import com.example.data.model.DealDeskNegotiation
+import com.example.data.model.DealDeskStatus
 import com.example.data.model.DriveSureInspection
 import com.example.data.model.ElectronicApprovalStatus
 import com.example.data.model.NoteSignatureSnapshot
 import com.example.data.model.NotaryExecutionMode
 import com.example.data.model.NotaryWitnessRecord
+import com.example.data.model.PhysicalHandoverChecklistEngine
 import com.example.data.model.OdometerBrandStatus
 import com.example.data.model.StateRuleComparisonEngine
 import com.example.data.model.VerificationDocStatus
@@ -156,6 +161,8 @@ fun TitleClosingWizardSheet(
     onSendSummaryToChat: ((String) -> Unit)? = null,
     driveSureInspection: DriveSureInspection? = null,
     onOpenDriveSureInspection: (() -> Unit)? = null,
+    dealDeskNegotiation: DealDeskNegotiation? = null,
+    onOpenDealDesk: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -189,6 +196,30 @@ fun TitleClosingWizardSheet(
     }
     var linkedListingId by rememberSaveable(existingRoom?.effectiveRoomId()) {
         mutableStateOf(existingRoom?.listingId)
+    }
+    var linkedDealDeskId by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskId)
+    }
+    var linkedDealDeskVersion by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskVersionNumber)
+    }
+    var linkedDealDeskAgreedPrice by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskAgreedPriceUsd)
+    }
+    var linkedDealDeskCreditedDeposit by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskCreditedDepositUsd)
+    }
+    var linkedDealDeskPickupDate by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskPickupDateLabel)
+    }
+    var linkedDealDeskCleanTitleContingency by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskCleanTitleContingency ?: false)
+    }
+    var linkedDealDeskTitleContingencyNote by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskTitleContingencyNote)
+    }
+    var linkedDealDeskHandoffStatus by rememberSaveable(existingRoom?.effectiveRoomId()) {
+        mutableStateOf(existingRoom?.dealDeskHandoffStatus)
     }
     var hasDirtyOrSynced by rememberSaveable(existingRoom?.effectiveRoomId()) {
         mutableStateOf(existingRoom != null)
@@ -292,6 +323,12 @@ fun TitleClosingWizardSheet(
     var completedChecklistIds by remember {
         mutableStateOf(existingRoom?.completedChecklistIds?.toSet() ?: emptySet())
     }
+    var handoverChecklistIds by remember {
+        mutableStateOf(existingRoom?.handoverChecklistIds?.toSet() ?: emptySet())
+    }
+    var handoverTimestamps by remember {
+        mutableStateOf(existingRoom?.handoverTimestamps ?: emptyMap())
+    }
     var billOfSaleGeneratedAt by rememberSaveable {
         mutableStateOf(existingRoom?.billOfSaleGeneratedAt)
     }
@@ -364,6 +401,8 @@ fun TitleClosingWizardSheet(
         completedSignatureIds = remote.completedSignatureIds.toSet()
         signatureTimestamps = remote.signatureTimestamps
         completedChecklistIds = remote.completedChecklistIds.toSet()
+        handoverChecklistIds = remote.handoverChecklistIds.toSet()
+        handoverTimestamps = remote.handoverTimestamps
         quizAnswers = remote.quizAnswers
         if (remote.billOfSaleGeneratedAt != null) {
             billOfSaleGeneratedAt = remote.billOfSaleGeneratedAt
@@ -397,6 +436,16 @@ fun TitleClosingWizardSheet(
                 approvalCode = remote.coSignerApprovalCode,
                 approvedAtFormatted = remote.coSignerApprovedAt
             )
+        }
+        if (remote.dealDeskId != null) {
+            linkedDealDeskId = remote.dealDeskId
+            linkedDealDeskVersion = remote.dealDeskVersionNumber
+            linkedDealDeskAgreedPrice = remote.dealDeskAgreedPriceUsd
+            linkedDealDeskCreditedDeposit = remote.dealDeskCreditedDepositUsd
+            linkedDealDeskPickupDate = remote.dealDeskPickupDateLabel
+            linkedDealDeskCleanTitleContingency = remote.dealDeskCleanTitleContingency
+            linkedDealDeskTitleContingencyNote = remote.dealDeskTitleContingencyNote
+            linkedDealDeskHandoffStatus = remote.dealDeskHandoffStatus
         }
     }
 
@@ -761,6 +810,8 @@ fun TitleClosingWizardSheet(
             witness2Name = witness2Name,
             confirmedNotPreSigned = confirmedNotPreSigned,
             completedChecklistIds = completedChecklistIds.toList(),
+            handoverChecklistIds = handoverChecklistIds.toList(),
+            handoverTimestamps = handoverTimestamps,
             quizAnswers = quizAnswers,
             attachedDocSummaries = docSummaries,
             completionPercent = progressSummary.completionPercent,
@@ -782,7 +833,15 @@ fun TitleClosingWizardSheet(
             buyerNoteIntentAttested = buyerNoteIntentAttested,
             sellerNoteTypedSig = sellerNoteTypedSig,
             sellerNoteSignedAt = sellerNoteSignedAt,
-            sellerNoteIntentAttested = sellerNoteIntentAttested
+            sellerNoteIntentAttested = sellerNoteIntentAttested,
+            dealDeskId = linkedDealDeskId,
+            dealDeskVersionNumber = linkedDealDeskVersion,
+            dealDeskAgreedPriceUsd = linkedDealDeskAgreedPrice,
+            dealDeskCreditedDepositUsd = linkedDealDeskCreditedDeposit,
+            dealDeskPickupDateLabel = linkedDealDeskPickupDate,
+            dealDeskCleanTitleContingency = linkedDealDeskCleanTitleContingency,
+            dealDeskTitleContingencyNote = linkedDealDeskTitleContingencyNote,
+            dealDeskHandoffStatus = linkedDealDeskHandoffStatus
         )
     }
 
@@ -793,10 +852,13 @@ fun TitleClosingWizardSheet(
         completedPaymentIds, paymentTimestamps, buyerSentPaymentIds, sellerConfirmedPaymentIds, paymentReferenceNotes,
         completedSignatureIds, signatureTimestamps,
         coSignerApproval, effectiveNotaryMode, notaryName, commissionExpiry, witness1Name,
-        witness2Name, confirmedNotPreSigned, completedChecklistIds, quizAnswers,
+        witness2Name, confirmedNotPreSigned, completedChecklistIds, handoverChecklistIds, handoverTimestamps, quizAnswers,
         verificationAttachments, progressSummary, billOfSaleGeneratedAt,
         payLaterEnabled, payLaterDownPaymentUsd, payLaterTermMonths, payLaterCadence,
-        payLaterCureGraceDays, promissorySchedule, noteSignatures
+        payLaterCureGraceDays, promissorySchedule, noteSignatures,
+        linkedDealDeskId, linkedDealDeskVersion, linkedDealDeskAgreedPrice, linkedDealDeskCreditedDeposit,
+        linkedDealDeskPickupDate, linkedDealDeskCleanTitleContingency, linkedDealDeskTitleContingencyNote,
+        linkedDealDeskHandoffStatus
     ) {
         buildRoomSnapshot()
     }
@@ -964,6 +1026,150 @@ fun TitleClosingWizardSheet(
                     onOpen = onOpenDriveSureInspection,
                     modifier = Modifier.testTag("closing_room_drivesure_banner")
                 )
+            }
+
+            val isDealDeskTitleCancelled =
+                linkedDealDeskHandoffStatus.equals(DealDeskStatus.CANCELLED_TITLE_CONTINGENCY.key, ignoreCase = true) ||
+                    (dealDeskNegotiation?.statusEnum() == DealDeskStatus.CANCELLED_TITLE_CONTINGENCY &&
+                        (linkedDealDeskId == dealDeskNegotiation.effectiveId() ||
+                            activeRoomId == dealDeskNegotiation.closingRoomId))
+            val canSyncDealTerms = dealDeskNegotiation?.statusEnum() == DealDeskStatus.ACCEPTED &&
+                DealDeskClosingHandoffEngine.canSyncAcceptedDeal(snapshotRoom, dealDeskNegotiation)
+            val showDealDeskBanner = linkedDealDeskId != null ||
+                dealDeskNegotiation?.statusEnum() == DealDeskStatus.ACCEPTED ||
+                isDealDeskTitleCancelled
+
+            if (showDealDeskBanner) {
+                val displayAgreed = linkedDealDeskAgreedPrice ?: dealDeskNegotiation?.proposedPriceUsd ?: salePrice
+                val displayDeposit = linkedDealDeskCreditedDeposit ?: dealDeskNegotiation?.depositAmountUsd ?: 0L
+                val displayBalance = (displayAgreed - displayDeposit).coerceAtLeast(0L)
+                val displayVersion = linkedDealDeskVersion ?: dealDeskNegotiation?.currentVersionNumber ?: 1
+                val displayPickup = linkedDealDeskPickupDate ?: dealDeskNegotiation?.pickupDateLabel.orEmpty()
+                val displayContingency = linkedDealDeskCleanTitleContingency || (dealDeskNegotiation?.cleanTitleContingency == true)
+                val displayNote = linkedDealDeskTitleContingencyNote ?: dealDeskNegotiation?.cancellationReason
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isDealDeskTitleCancelled) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDealDeskTitleCancelled) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("closing_room_deal_desk_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (isDealDeskTitleCancelled) {
+                                    "Deal Desk v$displayVersion · Paused (Clean-Title Contingency)"
+                                } else {
+                                    "Deal Desk Terms Linked · v$displayVersion"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDealDeskTitleCancelled) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (displayContingency && !isDealDeskTitleCancelled) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                                ) {
+                                    Text(
+                                        text = "Title Contingency",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (isDealDeskTitleCancelled) {
+                                "Cancelled under stated clean-title contingency${if (!displayNote.isNullOrBlank()) ": $displayNote" else "."} Payments and refunds are not handled in-app."
+                            } else {
+                                buildString {
+                                    append("Price ${DealDeskEngine.formatUsd(displayAgreed)} · Deposit credit −${DealDeskEngine.formatUsd(displayDeposit)} · Balance ${DealDeskEngine.formatUsd(displayBalance)}")
+                                    if (displayPickup.isNotBlank()) append(" · Pickup $displayPickup")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!isDealDeskTitleCancelled) {
+                            Text(
+                                text = "Informational terms only — not a legally binding contract. Deposits and refunds are not processed in-app.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (canSyncDealTerms && dealDeskNegotiation != null) {
+                                Button(
+                                    onClick = {
+                                        val synced = DealDeskClosingHandoffEngine.applyAcceptedDealToRoom(
+                                            currentRoom = buildRoomSnapshot(),
+                                            deal = dealDeskNegotiation
+                                        ).getOrNull() ?: return@Button
+                                        salePriceInput = synced.salePriceUsd.toString()
+                                        payLaterEnabled = synced.payLaterEnabled
+                                        payLaterDownPaymentUsd = synced.payLaterDownPaymentUsd
+                                        payLaterTermMonths = synced.payLaterTermMonths
+                                        payLaterCadence = synced.payLaterCadence
+                                        payLaterCureGraceDays = synced.payLaterCureGraceDays
+                                        linkedDealDeskId = synced.dealDeskId
+                                        linkedDealDeskVersion = synced.dealDeskVersionNumber
+                                        linkedDealDeskAgreedPrice = synced.dealDeskAgreedPriceUsd
+                                        linkedDealDeskCreditedDeposit = synced.dealDeskCreditedDepositUsd
+                                        linkedDealDeskPickupDate = synced.dealDeskPickupDateLabel
+                                        linkedDealDeskCleanTitleContingency = synced.dealDeskCleanTitleContingency
+                                        linkedDealDeskTitleContingencyNote = synced.dealDeskTitleContingencyNote
+                                        linkedDealDeskHandoffStatus = synced.dealDeskHandoffStatus
+                                        hasDirtyOrSynced = true
+                                        onSaveClosingRoom?.invoke(synced, false)
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("closing_room_sync_deal_desk_button")
+                                ) {
+                                    Text("Sync Terms")
+                                }
+                            }
+                            if (onOpenDealDesk != null) {
+                                OutlinedButton(
+                                    onClick = onOpenDealDesk,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("closing_room_open_deal_desk_button")
+                                ) {
+                                    Text("View Deal Desk")
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             ClosingWizardProgressTracker(
@@ -2386,6 +2592,29 @@ fun TitleClosingWizardSheet(
                                     )
                                 }
                             }
+
+                            PhysicalHandoverChecklistCard(
+                                completedIds = handoverChecklistIds,
+                                timestamps = handoverTimestamps,
+                                isSyncedWithCounterparty = linkedBuyerId.isNotBlank() && linkedSellerId.isNotBlank(),
+                                onToggleItem = { itemId ->
+                                    val actorTag = when {
+                                        currentUserId.isNotBlank() && currentUserId == linkedSellerId -> "Seller"
+                                        currentUserId.isNotBlank() && currentUserId == linkedBuyerId -> "Buyer"
+                                        else -> "Party"
+                                    }
+                                    val (nextIds, nextStamps) = PhysicalHandoverChecklistEngine.toggleItem(
+                                        completedIds = handoverChecklistIds,
+                                        timestamps = handoverTimestamps,
+                                        itemId = itemId,
+                                        actorLabel = actorTag
+                                    )
+                                    handoverChecklistIds = nextIds
+                                    handoverTimestamps = nextStamps
+                                    hasDirtyOrSynced = true
+                                    onSaveClosingRoom?.invoke(buildRoomSnapshot(), true)
+                                }
+                            )
 
                             Text(
                                 text = "Quick Readiness Check Before Printing",

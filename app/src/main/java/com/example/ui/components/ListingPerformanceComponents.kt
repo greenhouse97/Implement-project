@@ -63,6 +63,7 @@ import com.example.data.model.PerformanceSuggestion
 import com.example.data.model.PerformanceSuggestionAction
 import com.example.data.model.PerformanceTimeRange
 import com.example.data.model.PerformanceTrend
+import com.example.data.model.PriceAdjustmentSuggestion
 import com.example.data.model.SellerPerformanceDashboardData
 import com.example.data.model.UiState
 import java.text.NumberFormat
@@ -678,6 +679,15 @@ private fun ListingPerformanceDetailCard(
                 listingId = item.listing.id
             )
 
+            // Non-Automated Price Adjustment Suggestion (Comps & View Velocity)
+            item.priceAdjustmentSuggestion?.let { priceSuggestion ->
+                PriceAdjustmentSuggestionCard(
+                    suggestion = priceSuggestion,
+                    listingId = item.listing.id,
+                    onReviewPrice = onEditListing
+                )
+            }
+
             // Limited / New / Pre-tracking Data Note
             if (!item.dataNotice.isNullOrBlank()) {
                 Row(
@@ -925,6 +935,94 @@ private fun SuggestionRow(
                         .testTag("perf_suggestion_action_${suggestion.id}")
                 ) {
                     Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriceAdjustmentSuggestionCard(
+    suggestion: PriceAdjustmentSuggestion,
+    listingId: String,
+    onReviewPrice: () -> Unit
+) {
+    val currencyFmt = NumberFormat.getCurrencyInstance(Locale.US).apply {
+        maximumFractionDigits = 0
+    }
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("perf_price_suggestion_${listingId}")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.listing_perf_price_suggestion_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.extraSmall,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.testTag("perf_velocity_${listingId}")
+                ) {
+                    Text(
+                        text = "${suggestion.demandLevel} · ${suggestion.velocityLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                text = "${currencyFmt.format(suggestion.suggestedLowUsd)} – ${currencyFmt.format(suggestion.suggestedHighUsd)}",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = "Local median ${currencyFmt.format(suggestion.compMedianUsd)} · ${suggestion.comparableCount} active comps (range ${currencyFmt.format(suggestion.compMinUsd)}–${currencyFmt.format(suggestion.compMaxUsd)})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = suggestion.rationale,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.listing_perf_price_suggestion_disclaimer),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = onReviewPrice,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("perf_review_price_${listingId}")
+                ) {
+                    Text(stringResource(R.string.listing_perf_price_suggestion_review_cta))
                 }
             }
         }

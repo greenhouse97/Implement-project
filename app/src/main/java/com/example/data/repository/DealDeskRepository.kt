@@ -313,4 +313,34 @@ class DealDeskRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun linkClosingRoom(updated: DealDeskNegotiation): Result<DealDeskNegotiation> {
+        val docId = updated.effectiveId()
+        val path = "$collectionPath/$docId"
+        return try {
+            val uid = requireUserId()
+            val expectedRole = updated.roleFor(uid)?.key
+                ?: return Result.failure(IllegalStateException("Only the buyer or seller can link a Closing Room."))
+            val cleanRoomId = updated.closingRoomId?.trim().orEmpty().take(128)
+            if (cleanRoomId.isEmpty()) {
+                return Result.failure(IllegalArgumentException("A valid Closing Room ID is required."))
+            }
+            val updates = mapOf<String, Any?>(
+                "closingRoomId" to cleanRoomId,
+                "lastActorUid" to uid,
+                "lastActorName" to updated.lastActorName.take(50),
+                "lastActorRole" to expectedRole,
+                "auditTrail" to updated.auditTrail.takeLast(DealDeskEngine.MAX_AUDIT_ENTRIES).map { it.toMap() },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(collectionPath).document(docId).update(updates).await()
+            Result.success(updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
 }
+

@@ -76,8 +76,10 @@ import com.example.data.model.ListingPerformanceEngine
 import com.example.data.model.ListingSaveEvent
 import com.example.data.model.PerformanceTimeRange
 import com.example.data.model.SellerPerformanceDashboardData
+import com.example.data.model.DealDeskClosingHandoffEngine
 import com.example.data.model.DealDeskEngine
 import com.example.data.model.DealDeskNegotiation
+import com.example.data.model.DealDeskStatus
 import com.example.data.model.DealOfferDraftInput
 import com.example.data.repository.AuctionRepository
 import com.example.data.repository.ClosingRoomRepository
@@ -734,8 +736,22 @@ class MainViewModel(
         conversationsState,
         listingPerformanceViewsState,
         listingPerformanceSavesState,
-        _performanceTimeRange
-    ) { myListingsUi, convsUi, viewsUi, savesUi, range ->
+        _performanceTimeRange,
+        activeListingsState
+    ) { args ->
+        @Suppress("UNCHECKED_CAST")
+        val myListingsUi = args[0] as UiState<List<CarListing>>
+        @Suppress("UNCHECKED_CAST")
+        val convsUi = args[1] as UiState<List<Conversation>>
+        @Suppress("UNCHECKED_CAST")
+        val viewsUi = args[2] as UiState<List<ListingDailyViewEvent>>
+        @Suppress("UNCHECKED_CAST")
+        val savesUi = args[3] as UiState<List<ListingSaveEvent>>
+        val range = args[4] as PerformanceTimeRange
+        @Suppress("UNCHECKED_CAST")
+        val activeListingsUi = args[5] as UiState<List<CarListing>>
+        val activeListings = (activeListingsUi as? UiState.Success)?.data.orEmpty()
+
         when {
             myListingsUi is UiState.Error -> UiState.Error(myListingsUi.message)
             viewsUi is UiState.Error -> UiState.Error(viewsUi.message)
@@ -752,7 +768,8 @@ class MainViewModel(
                         viewEvents = viewsUi.data,
                         saveEvents = savesUi.data,
                         conversations = convsUi.data,
-                        timeRange = range
+                        timeRange = range,
+                        allActiveListings = activeListings
                     )
                 )
             }
@@ -3518,10 +3535,95 @@ class MainViewModel(
             _dealDeskActionBusy.value = true
             val result = repo.cancelUnderTitleContingency(updated)
             result
-                .onSuccess { _actionMessage.value = "Terms cancelled under clean-title contingency." }
+                .onSuccess { cancelledDeal ->
+                    val linkedRoom = closingRooms.value.firstOrNull { room ->
+                        (!cancelledDeal.closingRoomId.isNullOrBlank() && room.effectiveRoomId() == cancelledDeal.closingRoomId) ||
+                            room.dealDeskId == cancelledDeal.effectiveId()
+                    }
+                    if (linkedRoom != null && closingRoomRepository != null) {
+                        val syncedRoom = DealDeskClosingHandoffEngine.syncTitleContingencyCancellation(
+                            currentRoom = linkedRoom,
+                            deal = cancelledDeal
+                        )
+                        closingRoomRepository.saveClosingRoom(syncedRoom)
+                    }
+                    _actionMessage.value = if (linkedRoom != null) {
+                        "Terms cancelled under clean-title contingency. Linked Closing Room paused."
+                    } else {
+                        "Terms cancelled under clean-title contingency."
+                    }
+                }
                 .onFailure { err -> _actionMessage.value = err.localizedMessage ?: "Could not cancel under clean-title contingency." }
             _dealDeskActionBusy.value = false
             onComplete?.invoke(result)
+        }
+    }
+
+    fun openOrCreateClosingRoomFromDealDesk(
+        deal: DealDeskNegotiation,
+        listing: CarListing?,
+        onRoomReady: (ClosingRoom) -> Unit
+    ) {
+        if (deal.statusEnum() != DealDeskStatus.ACCEPTED) {
+            _actionMessage.value = "Only accepted Deal Desk terms can open a Closing Room."
+            return
+        }
+        viewModelScope.launch {
+            _closingRoomBusy.value = true
+            val resolvedListing = listing ?: deal.listingId.takeIf { it.isNotBlank() }?.let { fetchListingById(it) }
+            val existingRoom = closingRooms.value.firstOrNull { room ->
+                (!deal.closingRoomId.isNullOrBlank() && room.effectiveRoomId() == deal.closingRoomId) ||
+                    room.dealDeskId == deal.effectiveId() ||
+                    (deal.listingId.isNotBlank() && room.listingId == deal.listingId &&
+                        deal.buyerId in room.participantIds && deal.sellerId in room.participantIds)
+            }
+            val originState = existingRoom?.originStateCode
+                ?: resolveSupportedStateCode(resolvedListing?.city.orEmpty(), "CA")
+            val destState = existingRoom?.destinationStateCode
+                ?: resolveSupportedStateCode(locationFilter.value.cityLabel, originState)
+
+            val preparedRoom = DealDeskClosingHandoffEngine.buildClosingRoomFromAcceptedDeal(
+                deal = deal,
+                listing = resolvedListing,
+                actorUid = currentUserId,
+                originStateCode = originState,
+                destinationStateCode = destState,
+                existingRoom = existingRoom
+            ).getOrElse { err ->
+                _closingRoomBusy.value = false
+                _actionMessage.value = err.localizedMessage ?: "Could not prepare Closing Room from Deal Desk."
+                return@launch
+            }
+
+            val shouldPersistRoom = existingRoom == null ||
+                DealDeskClosingHandoffEngine.canSyncAcceptedDeal(existingRoom, deal)
+            val savedRoom = if (shouldPersistRoom && closingRoomRepository != null) {
+                closingRoomRepository.saveClosingRoom(preparedRoom).getOrElse { err ->
+                    _closingRoomBusy.value = false
+                    _actionMessage.value = err.localizedMessage ?: "Could not sync Closing Room."
+                    return@launch
+                }
+            } else {
+                preparedRoom
+            }
+
+            val roomId = savedRoom.effectiveRoomId()
+            if (dealDeskRepository != null && deal.closingRoomId != roomId) {
+                val linkedDeal = DealDeskEngine.applyLinkClosingRoom(
+                    current = deal,
+                    closingRoomId = roomId,
+                    roomCode = savedRoom.roomCode,
+                    actorUid = currentUserId,
+                    actorName = currentUserDisplayName()
+                ).getOrNull()
+                if (linkedDeal != null) {
+                    dealDeskRepository.linkClosingRoom(linkedDeal)
+                }
+            }
+
+            _closingRoomBusy.value = false
+            _actionMessage.value = "Closing Room ${savedRoom.roomCode} synced with Deal Desk v${deal.currentVersionNumber}!"
+            onRoomReady(savedRoom)
         }
     }
 

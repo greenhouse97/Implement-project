@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CarListing
+import com.example.data.model.ClosingRoom
 import com.example.data.model.DealAcceptedTermsSummary
 import com.example.data.model.DealAuditEntry
 import com.example.data.model.DealDeskEngine
@@ -213,6 +214,9 @@ fun DealDeskSheet(
     onDeclineOffer: (DealDeskNegotiation, String) -> Unit,
     onWithdrawOffer: (DealDeskNegotiation, String) -> Unit,
     onCancelTitleContingency: (DealDeskNegotiation, String) -> Unit,
+    linkedClosingRoom: ClosingRoom? = null,
+    closingRoomBusy: Boolean = false,
+    onOpenClosingRoom: ((DealDeskNegotiation) -> Unit)? = null,
     onDismiss: () -> Unit,
     nowMillis: Long = System.currentTimeMillis()
 ) {
@@ -248,6 +252,9 @@ fun DealDeskSheet(
             onDeclineOffer = onDeclineOffer,
             onWithdrawOffer = onWithdrawOffer,
             onCancelTitleContingency = onCancelTitleContingency,
+            linkedClosingRoom = linkedClosingRoom,
+            closingRoomBusy = closingRoomBusy,
+            onOpenClosingRoom = onOpenClosingRoom,
             onDismiss = onDismiss,
             nowMillis = nowMillis
         )
@@ -271,6 +278,9 @@ internal fun DealDeskSheetBody(
     onDeclineOffer: (DealDeskNegotiation, String) -> Unit,
     onWithdrawOffer: (DealDeskNegotiation, String) -> Unit,
     onCancelTitleContingency: (DealDeskNegotiation, String) -> Unit,
+    linkedClosingRoom: ClosingRoom? = null,
+    closingRoomBusy: Boolean = false,
+    onOpenClosingRoom: ((DealDeskNegotiation) -> Unit)? = null,
     onDismiss: () -> Unit,
     nowMillis: Long = System.currentTimeMillis()
 ) {
@@ -358,7 +368,19 @@ internal fun DealDeskSheetBody(
             val acceptedSummary = remember(deal) { DealDeskEngine.buildAcceptedTermsSummary(deal) }
 
             if (acceptedSummary != null) {
-                DealAcceptedTermsSummaryCard(summary = acceptedSummary)
+                DealAcceptedTermsSummaryCard(
+                    summary = acceptedSummary,
+                    linkedClosingRoomCode = linkedClosingRoom?.roomCode
+                        ?: deal.closingRoomId?.takeIf { it.isNotBlank() },
+                    hasExistingClosingRoom = linkedClosingRoom != null || deal.hasClosingHandoff(),
+                    isClosingRoomBusy = closingRoomBusy,
+                    onOpenClosingRoom = if (
+                        acceptedSummary.status == DealDeskStatus.ACCEPTED &&
+                        onOpenClosingRoom != null
+                    ) {
+                        { onOpenClosingRoom(deal) }
+                    } else null
+                )
             }
 
             if (isExpired) {
@@ -1278,7 +1300,11 @@ private fun IllustrativeSchedulePreview(schedule: DealPaymentScheduleSummary) {
 @Composable
 fun DealAcceptedTermsSummaryCard(
     summary: DealAcceptedTermsSummary,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    linkedClosingRoomCode: String? = null,
+    hasExistingClosingRoom: Boolean = false,
+    isClosingRoomBusy: Boolean = false,
+    onOpenClosingRoom: (() -> Unit)? = null
 ) {
     val isCancelled = summary.status == DealDeskStatus.CANCELLED_TITLE_CONTINGENCY
     Card(
@@ -1388,6 +1414,47 @@ fun DealAcceptedTermsSummaryCard(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(10.dp)
                     )
+                }
+            }
+
+            if (!isCancelled && onOpenClosingRoom != null) {
+                if (!linkedClosingRoomCode.isNullOrBlank()) {
+                    Text(
+                        text = stringResource(R.string.deal_desk_closing_room_linked, linkedClosingRoomCode),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Button(
+                    onClick = onOpenClosingRoom,
+                    enabled = !isClosingRoomBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("deal_desk_open_closing_room_button")
+                ) {
+                    if (isClosingRoomBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Handshake,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (hasExistingClosingRoom) {
+                                stringResource(R.string.deal_desk_resume_closing_room_cta)
+                            } else {
+                                stringResource(R.string.deal_desk_open_closing_room_cta)
+                            }
+                        )
+                    }
                 }
             }
 

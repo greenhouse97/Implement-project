@@ -34,12 +34,16 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AuctionFormatters
 import com.example.data.model.AuctionProxyBid
 import com.example.data.model.ClosingRoom
+import com.example.data.model.DealDeskEngine
+import com.example.data.model.DealDeskNegotiation
+import com.example.data.model.DealDeskStatus
 import com.example.data.model.VehicleAuction
 import com.example.data.model.VehicleSaleConfirmation
 
 /**
  * Compact, scannable action banner pinned inside active chat threads and vehicle detail views
- * to launch or resume a synced Closing Room directly from an auction bid or agreed chat price.
+ * to launch or resume a synced Closing Room directly from an accepted Deal Desk offer,
+ * auction bid, or agreed chat price.
  */
 @Composable
 fun ClosingHandoffBannerCard(
@@ -48,27 +52,40 @@ fun ClosingHandoffBannerCard(
     auction: VehicleAuction? = null,
     proxyBid: AuctionProxyBid? = null,
     saleConfirmation: VehicleSaleConfirmation? = null,
+    dealDeskNegotiation: DealDeskNegotiation? = null,
     isBusy: Boolean = false,
     onOpenClosingRoom: (ClosingRoom) -> Unit = {},
     onAcceptAuctionToClosing: (VehicleAuction) -> Unit = {},
     onEnterAuctionArena: ((VehicleAuction) -> Unit)? = null,
     onCreateClosingFromSale: (() -> Unit)? = null,
+    onOpenClosingFromDealDesk: ((DealDeskNegotiation) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val activeSale = saleConfirmation?.takeIf { it.status != "cancelled" }
-    val showBanner = closingRoom != null || auction != null || activeSale != null
+    val acceptedDeal = dealDeskNegotiation?.takeIf { it.statusEnum() == DealDeskStatus.ACCEPTED }
+    val showBanner = closingRoom != null || acceptedDeal != null || auction != null || activeSale != null
     if (!showBanner) return
 
     val isSyncedRoom = closingRoom != null
+    val isDealCancelled = closingRoom?.isDealDeskTitleCancelled() == true
     val canAcceptAuction = auction?.canUserAcceptToClosing(currentUserId) == true
     val auctionHasClosing = auction?.hasClosingHandoff() == true
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isSyncedRoom || auctionHasClosing) 0.58f else 0.42f),
+        color = when {
+            isDealCancelled -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            isSyncedRoom || acceptedDeal != null || auctionHasClosing ->
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f)
+            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+        },
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            color = if (isDealCancelled) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            }
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -90,19 +107,25 @@ fun ClosingHandoffBannerCard(
                 ) {
                     Icon(
                         imageVector = when {
-                            isSyncedRoom || auctionHasClosing -> Icons.Rounded.Handshake
+                            isSyncedRoom || acceptedDeal != null || auctionHasClosing -> Icons.Rounded.Handshake
                             auction != null -> Icons.Rounded.Gavel
                             else -> Icons.Rounded.VerifiedUser
                         },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isDealCancelled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
                             text = when {
+                                closingRoom != null && isDealCancelled ->
+                                    "Closing Room ${closingRoom.roomCode} · Paused (Title)"
+                                closingRoom != null && closingRoom.hasDealDeskLink() ->
+                                    "Closing Room ${closingRoom.roomCode} · Deal Desk v${closingRoom.dealDeskVersionNumber ?: 1}"
                                 closingRoom != null ->
                                     "Closing Room ${closingRoom.roomCode} · ${closingRoom.completionPercent}% ready"
+                                acceptedDeal != null ->
+                                    "Deal Desk v${acceptedDeal.currentVersionNumber} Accepted · Closing Ready"
                                 auction != null && auctionHasClosing ->
                                     "Auction Accepted · Closing Room Ready"
                                 auction != null && auction.highBidderId != null ->
@@ -115,14 +138,27 @@ fun ClosingHandoffBannerCard(
                             },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = if (isDealCancelled) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = when {
+                                closingRoom != null && isDealCancelled ->
+                                    "Deal Desk cancelled under clean-title contingency · Review status"
+                                closingRoom != null && closingRoom.hasDealDeskLink() -> {
+                                    val dep = closingRoom.dealDeskCreditedDepositUsd ?: 0L
+                                    val bal = closingRoom.dealDeskRemainingBalanceUsd() ?: closingRoom.salePriceUsd
+                                    "${DealDeskEngine.formatUsd(closingRoom.salePriceUsd)} · Dep −${DealDeskEngine.formatUsd(dep)} · Bal ${DealDeskEngine.formatUsd(bal)}"
+                                }
                                 closingRoom != null ->
                                     "${AuctionFormatters.formatUsd(closingRoom.salePriceUsd)} · ${closingRoom.originStateCode} -> ${closingRoom.destinationStateCode} synced terms"
+                                acceptedDeal != null ->
+                                    "${DealDeskEngine.formatUsd(acceptedDeal.proposedPriceUsd)} · Deposit −${DealDeskEngine.formatUsd(acceptedDeal.depositAmountUsd)} · Bal ${DealDeskEngine.formatUsd(acceptedDeal.remainingBalanceUsd)}"
                                 auction != null && auctionHasClosing ->
                                     "Agreed ${AuctionFormatters.formatUsd(auction.resolvedAcceptedAmountUsd())} with ${auction.resolvedWinnerName() ?: "Winner"}"
                                 auction != null && canAcceptAuction ->
@@ -149,7 +185,7 @@ fun ClosingHandoffBannerCard(
                     }
                 }
 
-                if (proxyBid?.enabled == true && closingRoom == null) {
+                if (proxyBid?.enabled == true && closingRoom == null && acceptedDeal == null) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer
@@ -193,7 +229,7 @@ fun ClosingHandoffBannerCard(
                         ) {
                             Icon(Icons.Rounded.Handshake, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Resume Closing Room")
+                            Text(if (isDealCancelled) "Review Closing Room" else "Resume Closing Room")
                         }
                         if (auction != null && onEnterAuctionArena != null) {
                             OutlinedButton(
@@ -203,6 +239,29 @@ fun ClosingHandoffBannerCard(
                                     .testTag("closing_handoff_open_arena_button")
                             ) {
                                 Text("Arena")
+                            }
+                        }
+                    }
+
+                    acceptedDeal != null && onOpenClosingFromDealDesk != null -> {
+                        Button(
+                            onClick = { onOpenClosingFromDealDesk(acceptedDeal) },
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("closing_handoff_create_from_deal_desk_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Handshake, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Open Synced Closing Room")
                             }
                         }
                     }
@@ -297,3 +356,4 @@ fun ClosingHandoffBannerCard(
         }
     }
 }
+

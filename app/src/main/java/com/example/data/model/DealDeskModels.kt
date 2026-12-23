@@ -174,6 +174,7 @@ data class DealDeskNegotiation(
     val acceptedByRole: String? = null,
     val acceptedAt: Timestamp? = null,
     val acceptedAtEpochMs: Long? = null,
+    val closingRoomId: String? = null,
     val versions: List<DealOfferVersion> = emptyList(),
     val auditTrail: List<DealAuditEntry> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -194,6 +195,16 @@ data class DealDeskNegotiation(
 
     fun expiredAt(nowMillis: Long = System.currentTimeMillis()): Boolean =
         statusEnum().openForResponse && expiresAtEpochMs <= nowMillis
+
+    fun hasClosingHandoff(): Boolean = !closingRoomId.isNullOrBlank()
+
+    fun canUserOpenClosingRoom(userId: String): Boolean =
+        statusEnum() == DealDeskStatus.ACCEPTED && participates(userId)
+
+    fun deterministicClosingRoomId(): String {
+        val clean = effectiveId().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(56)
+        return "room_dd_$clean"
+    }
 }
 
 data class DealOfferDraftInput(
@@ -938,6 +949,54 @@ object DealDeskEngine {
                 lastActorRole = role.key,
                 cancellationReason = cleanReason,
                 responseNote = cleanReason,
+                auditTrail = (current.auditTrail + audit).takeLast(MAX_AUDIT_ENTRIES)
+            )
+        )
+    }
+
+    fun applyLinkClosingRoom(
+        current: DealDeskNegotiation,
+        closingRoomId: String,
+        roomCode: String,
+        actorUid: String,
+        actorName: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<DealDeskNegotiation> {
+        val role = current.roleFor(actorUid)
+            ?: return Result.failure(IllegalStateException("Only the buyer or seller can open a Closing Room for this deal."))
+        if (current.statusEnum() != DealDeskStatus.ACCEPTED) {
+            return Result.failure(IllegalStateException("Only accepted Deal Desk terms can transition into a Closing Room."))
+        }
+        val cleanRoomId = closingRoomId.trim().take(128)
+        if (cleanRoomId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("A valid Closing Room ID is required."))
+        }
+        if (!current.closingRoomId.isNullOrBlank() && current.closingRoomId != cleanRoomId) {
+            return Result.failure(IllegalStateException("This accepted deal is already linked to another Closing Room."))
+        }
+        if (current.closingRoomId == cleanRoomId) {
+            return Result.success(current)
+        }
+        val cleanName = actorName.trim().ifBlank { role.label }.take(50)
+        val cleanCode = roomCode.trim().take(40).ifBlank { cleanRoomId }
+        val stampLabel = formatTimestamp(nowMillis)
+        val audit = DealAuditEntry(
+            entryId = newAuditEntryId(),
+            versionNumber = current.currentVersionNumber,
+            actionType = "CLOSING_ROOM_LINKED",
+            actorUid = actorUid,
+            actorName = cleanName,
+            actorRole = role.key,
+            summary = "Handed off accepted v${current.currentVersionNumber} (${formatUsd(current.proposedPriceUsd)}, deposit credit ${formatUsd(current.depositAmountUsd)}) to Closing Room $cleanCode",
+            timestampEpochMs = nowMillis,
+            timestampLabel = stampLabel
+        )
+        return Result.success(
+            current.copy(
+                closingRoomId = cleanRoomId,
+                lastActorUid = actorUid,
+                lastActorName = cleanName,
+                lastActorRole = role.key,
                 auditTrail = (current.auditTrail + audit).takeLast(MAX_AUDIT_ENTRIES)
             )
         )

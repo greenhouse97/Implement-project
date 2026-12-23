@@ -3800,5 +3800,279 @@ test("Deal Desk enforces participant-only isolation, expiration checks, deposit 
   // Delete is always forbidden
   await assertFails(aliceDb.collection("dealDesks").doc(dealId).delete());
   await assertFails(bobDb.collection("dealDesks").doc(dealId).delete());
+
+  // Seed a fresh ACCEPTED deal specifically for closing room handoff testing
+  const handoffDealId = `${listingId}_handoff_${BOB_UID}`;
+  const handoffAuditAccept = makeAudit(1, "ACCEPTED", ALICE_UID, "Alice M.", "SELLER", "Accepted");
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("dealDesks").doc(handoffDealId).set({
+      ...validCreate,
+      dealId: handoffDealId,
+      status: "ACCEPTED",
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      acceptedByUid: ALICE_UID,
+      acceptedByName: "Alice M.",
+      acceptedByRole: "SELLER",
+      acceptedAt: ts,
+      acceptedAtEpochMs: nowMs - 5000,
+      auditTrail: [a1, handoffAuditAccept],
+    });
+  });
+
+  // Linking closingRoomId on a CANCELLED deal MUST fail
+  const handoffRoomId = `room_dd_${handoffDealId}`;
+  await assertFails(
+    aliceDb.collection("dealDesks").doc(dealId).update({
+      closingRoomId: handoffRoomId,
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      auditTrail: [a1, a2, a3, a4, a5, a6, makeAudit(3, "CLOSING_ROOM_LINKED", ALICE_UID, "Alice M.", "SELLER", "Invalid link")],
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Linking closingRoomId on an ACCEPTED deal MUST succeed with audit entry & immutable terms
+  await assertSucceeds(
+    aliceDb.collection("dealDesks").doc(handoffDealId).update({
+      closingRoomId: handoffRoomId,
+      lastActorUid: ALICE_UID,
+      lastActorName: "Alice M.",
+      lastActorRole: "SELLER",
+      auditTrail: [
+        a1,
+        handoffAuditAccept,
+        makeAudit(1, "CLOSING_ROOM_LINKED", ALICE_UID, "Alice M.", "SELLER", "Linked closing room"),
+      ],
+      updatedAt: pastDate(50),
+    })
+  );
+
+  // Non-participant CANNOT link closingRoomId
+  await assertFails(
+    carolDb.collection("dealDesks").doc(handoffDealId).update({
+      closingRoomId: handoffRoomId,
+      lastActorUid: CAROL_UID,
+      lastActorName: "Carol",
+      lastActorRole: "BUYER",
+      auditTrail: [
+        a1,
+        handoffAuditAccept,
+        makeAudit(1, "CLOSING_ROOM_LINKED", ALICE_UID, "Alice M.", "SELLER", "Linked closing room"),
+        makeAudit(1, "CLOSING_ROOM_LINKED", CAROL_UID, "Carol", "BUYER", "Hijack"),
+      ],
+      updatedAt: pastDate(40),
+    })
+  );
+
+  // Re-linking to a DIFFERENT closingRoomId MUST fail
+  await assertFails(
+    bobDb.collection("dealDesks").doc(handoffDealId).update({
+      closingRoomId: "room_other_999",
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      auditTrail: [
+        a1,
+        handoffAuditAccept,
+        makeAudit(1, "CLOSING_ROOM_LINKED", ALICE_UID, "Alice M.", "SELLER", "Linked closing room"),
+        makeAudit(1, "CLOSING_ROOM_LINKED", BOB_UID, "Bob B.", "BUYER", "Re-link"),
+      ],
+      updatedAt: pastDate(40),
+    })
+  );
+
+  // Mutating price during closingRoomId link MUST fail
+  await assertFails(
+    bobDb.collection("dealDesks").doc(noContDealId).update({
+      closingRoomId: `room_dd_${noContDealId}`,
+      proposedPriceUsd: 1000,
+      remainingBalanceUsd: 1000,
+      lastActorUid: BOB_UID,
+      lastActorName: "Bob B.",
+      lastActorRole: "BUYER",
+      auditTrail: [a1, makeAudit(1, "CLOSING_ROOM_LINKED", BOB_UID, "Bob B.", "BUYER", "Tamper")],
+      updatedAt: pastDate(40),
+    })
+  );
+
+  // Closing room creation with valid Deal Desk handoff metadata MUST succeed
+  const ddRoomBase = {
+    roomId: handoffRoomId,
+    roomCode: "CR-CAWA-4321",
+    creatorId: ALICE_UID,
+    buyerId: BOB_UID,
+    sellerId: ALICE_UID,
+    participantIds: [ALICE_UID, BOB_UID],
+    listingId,
+    originStateCode: "CA",
+    destinationStateCode: "WA",
+    vehicleTitle: "2022 Honda Civic",
+    vin: "1HGBH41JXMN109186",
+    odometerMiles: 25000,
+    odometerBrand: "ACTUAL",
+    salePriceUsd: 26000,
+    buyerName: "Bob B.",
+    sellerName: "Alice M.",
+    hasLienholder: false,
+    lienPayoffUsd: 0,
+    paymentMethodName: "CASHIERS_CHECK",
+    completedPaymentIds: [],
+    paymentTimestamps: {},
+    completedSignatureIds: [],
+    signatureTimestamps: {},
+    coSignerRequired: false,
+    coSignerRoleName: "CO_BUYER",
+    coSignerName: "",
+    coSignerContact: "",
+    coSignerStatusName: "NOT_REQUIRED",
+    coSignerTypedSig: "",
+    notaryModeName: "NOT_REQUIRED",
+    notaryName: "",
+    commissionExpiry: "",
+    witness1Name: "",
+    witness2Name: "",
+    confirmedNotPreSigned: false,
+    completedChecklistIds: [],
+    quizAnswers: {},
+    attachedDocSummaries: [],
+    completionPercent: 15,
+    remainingSignatures: 2,
+    estimatedMinutesRemaining: 12,
+    roomStatus: "ACTIVE",
+    dealDeskId: dealId,
+    dealDeskVersionNumber: 1,
+    dealDeskAgreedPriceUsd: 26000,
+    dealDeskCreditedDepositUsd: 3000,
+    dealDeskPickupDateLabel: "Jul 5, 2025",
+    dealDeskCleanTitleContingency: true,
+    dealDeskHandoffStatus: "LINKED",
+    createdAt: pastDate(50),
+    updatedAt: pastDate(50),
+  };
+
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(handoffRoomId).set(ddRoomBase));
+
+  // Deposit credit exceeding sale price MUST fail
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("room_dd_bad_dep").set({
+      ...ddRoomBase,
+      roomId: "room_dd_bad_dep",
+      dealDeskCreditedDepositUsd: 30000,
+    })
+  );
+
+  // Invalid dealDeskHandoffStatus MUST fail
+  await assertFails(
+    aliceDb.collection("closingRooms").doc("room_dd_bad_status").set({
+      ...ddRoomBase,
+      roomId: "room_dd_bad_status",
+      dealDeskHandoffStatus: "UNKNOWN_STATUS",
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(handoffRoomId).delete());
 });
+
+test("Closing Room physical handover checklist syncs for participants and rejects outsiders or oversized payloads", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+
+  const roomId = "room_handover_1";
+  const baseRoom = {
+    roomId,
+    roomCode: "CR-CANY-1122",
+    creatorId: ALICE_UID,
+    buyerId: BOB_UID,
+    sellerId: ALICE_UID,
+    participantIds: [ALICE_UID, BOB_UID],
+    originStateCode: "CA",
+    destinationStateCode: "NY",
+    vehicleTitle: "2021 Toyota Camry",
+    vin: "4T1B11HK5MU123456",
+    odometerMiles: 31000,
+    odometerBrand: "ACTUAL",
+    salePriceUsd: 22000,
+    buyerName: "Bob B.",
+    sellerName: "Alice M.",
+    hasLienholder: false,
+    lienPayoffUsd: 0,
+    paymentMethodName: "CASHIERS_CHECK",
+    completedPaymentIds: [],
+    paymentTimestamps: {},
+    completedSignatureIds: [],
+    signatureTimestamps: {},
+    coSignerRequired: false,
+    coSignerRoleName: "CO_BUYER",
+    coSignerName: "",
+    coSignerContact: "",
+    coSignerStatusName: "NOT_REQUIRED",
+    coSignerTypedSig: "",
+    notaryModeName: "NOT_REQUIRED",
+    notaryName: "",
+    commissionExpiry: "",
+    witness1Name: "",
+    witness2Name: "",
+    confirmedNotPreSigned: false,
+    completedChecklistIds: [],
+    handoverChecklistIds: ["VIN_ODOMETER_CHECK"],
+    handoverTimestamps: { VIN_ODOMETER_CHECK: "Seller · Dec 23, 8:00 AM" },
+    quizAnswers: {},
+    attachedDocSummaries: [],
+    completionPercent: 50,
+    remainingSignatures: 1,
+    estimatedMinutesRemaining: 5,
+    roomStatus: "ACTIVE",
+    createdAt: pastDate(60),
+    updatedAt: pastDate(60),
+  };
+
+  // Seller creates room with handover checklist
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).set(baseRoom));
+
+  // Buyer participant updates shared handover checklist
+  await assertSucceeds(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      handoverChecklistIds: ["VIN_ODOMETER_CHECK", "KEYS_HANDED_OVER"],
+      handoverTimestamps: {
+        VIN_ODOMETER_CHECK: "Seller · Dec 23, 8:00 AM",
+        KEYS_HANDED_OVER: "Buyer · Dec 23, 8:10 AM",
+      },
+      updatedAt: pastDate(30),
+    })
+  );
+
+  // Outsider Carol CANNOT update handover checklist
+  await assertFails(
+    carolDb.collection("closingRooms").doc(roomId).update({
+      handoverChecklistIds: ["VIN_ODOMETER_CHECK"],
+      updatedAt: pastDate(20),
+    })
+  );
+
+  // Oversized handoverChecklistIds (> 20) MUST fail
+  await assertFails(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      handoverChecklistIds: Array.from({ length: 21 }, (_, i) => `STEP_${i}`),
+      updatedAt: pastDate(10),
+    })
+  );
+
+  // Oversized handoverTimestamps (> 20 keys) MUST fail
+  const oversizedMap = {};
+  for (let i = 0; i < 21; i++) oversizedMap[`STEP_${i}`] = "now";
+  await assertFails(
+    bobDb.collection("closingRooms").doc(roomId).update({
+      handoverTimestamps: oversizedMap,
+      updatedAt: pastDate(10),
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).delete());
+});
+
 

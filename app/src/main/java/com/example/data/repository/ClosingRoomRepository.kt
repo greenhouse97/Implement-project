@@ -202,6 +202,8 @@ class ClosingRoomRepository(
                 witness1Name = room.witness1Name.trim().take(80),
                 witness2Name = room.witness2Name.trim().take(80),
                 completedChecklistIds = room.completedChecklistIds.distinct().take(30),
+                handoverChecklistIds = room.handoverChecklistIds.distinct().take(20),
+                handoverTimestamps = room.handoverTimestamps.entries.take(20).associate { it.key.take(48) to it.value.take(40) },
                 quizAnswers = room.quizAnswers.entries.take(15).associate { it.key.take(48) to it.value },
                 attachedDocSummaries = room.attachedDocSummaries.map { it.take(80) }.take(16),
                 payLaterEnabled = room.payLaterEnabled,
@@ -223,7 +225,20 @@ class ClosingRoomRepository(
                 remainingSignatures = room.remainingSignatures.coerceIn(0, 20),
                 estimatedMinutesRemaining = room.estimatedMinutesRemaining.coerceIn(0, 300),
                 billOfSaleGeneratedAt = room.billOfSaleGeneratedAt?.trim()?.take(60)?.takeIf { it.isNotEmpty() },
-                roomStatus = safeStatus
+                roomStatus = safeStatus,
+                dealDeskId = room.dealDeskId?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
+                dealDeskVersionNumber = room.dealDeskVersionNumber?.coerceIn(1, 100),
+                dealDeskAgreedPriceUsd = room.dealDeskAgreedPriceUsd?.coerceIn(0L, 10_000_000L),
+                dealDeskCreditedDepositUsd = room.dealDeskCreditedDepositUsd?.let { dep ->
+                    val cap = room.dealDeskAgreedPriceUsd ?: room.salePriceUsd
+                    dep.coerceIn(0L, cap.coerceAtLeast(0L))
+                },
+                dealDeskPickupDateLabel = room.dealDeskPickupDateLabel?.trim()?.take(60)?.takeIf { it.isNotEmpty() },
+                dealDeskCleanTitleContingency = room.dealDeskCleanTitleContingency,
+                dealDeskTitleContingencyNote = room.dealDeskTitleContingencyNote?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
+                dealDeskHandoffStatus = room.dealDeskHandoffStatus?.trim()?.take(40)?.takeIf {
+                    it == "LINKED" || it == "CANCELLED_TITLE_CONTINGENCY"
+                }
             )
 
             val mutableFields = mutableMapOf<String, Any?>(
@@ -265,6 +280,8 @@ class ClosingRoomRepository(
                 "witness2Name" to sanitized.witness2Name,
                 "confirmedNotPreSigned" to sanitized.confirmedNotPreSigned,
                 "completedChecklistIds" to sanitized.completedChecklistIds,
+                "handoverChecklistIds" to sanitized.handoverChecklistIds,
+                "handoverTimestamps" to sanitized.handoverTimestamps,
                 "quizAnswers" to sanitized.quizAnswers,
                 "attachedDocSummaries" to sanitized.attachedDocSummaries,
                 "payLaterEnabled" to sanitized.payLaterEnabled,
@@ -287,6 +304,14 @@ class ClosingRoomRepository(
                 "estimatedMinutesRemaining" to sanitized.estimatedMinutesRemaining,
                 "billOfSaleGeneratedAt" to sanitized.billOfSaleGeneratedAt,
                 "roomStatus" to sanitized.roomStatus,
+                "dealDeskId" to sanitized.dealDeskId,
+                "dealDeskVersionNumber" to sanitized.dealDeskVersionNumber,
+                "dealDeskAgreedPriceUsd" to sanitized.dealDeskAgreedPriceUsd,
+                "dealDeskCreditedDepositUsd" to sanitized.dealDeskCreditedDepositUsd,
+                "dealDeskPickupDateLabel" to sanitized.dealDeskPickupDateLabel,
+                "dealDeskCleanTitleContingency" to sanitized.dealDeskCleanTitleContingency,
+                "dealDeskTitleContingencyNote" to sanitized.dealDeskTitleContingencyNote,
+                "dealDeskHandoffStatus" to sanitized.dealDeskHandoffStatus,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 

@@ -354,4 +354,16 @@
     <string name="deal_desk_informational_disclaimer">Informational summary only — not a legally binding contract until state-specific legal review.</string>
     <string name="deal_desk_title_contingency_disclosure">Title verification is a stated contingency: closing and transfer remain contingent on verified clean-title status.</string>
     <string name="deal_desk_payment_not_enabled">Payment and refund handling is not yet enabled. This app does not collect deposits, process payments, mark payouts complete, or guarantee refunds.</string>
+    <string name="deal_desk_open_closing_room_cta">Open Synced Closing Room</string>
+    <string name="deal_desk_resume_closing_room_cta">Resume Closing Room</string>
+    <string name="deal_desk_sync_terms_cta">Sync Terms</string>
+    <string name="deal_desk_closing_room_linked">Linked to Closing Room %1$s</string>
+    <string name="deal_desk_closing_room_paused">Closing handoff paused due to clean-title contingency cancellation.</string>
+    <string name="handover_checklist_title">Physical Key &amp; Title Handover</string>
+    <string name="handover_checklist_subtitle">Shared live checklist synced for both buyer and seller at meetup.</string>
+    <string name="handover_checklist_complete_badge">Handover Complete</string>
+    <string name="handover_checklist_progress">%1$d of %2$d completed</string>
+    <string name="listing_perf_price_suggestion_title">Optional Price Range (Comps &amp; Velocity)</string>
+    <string name="listing_perf_price_suggestion_review_cta">Review Price</string>
+    <string name="listing_perf_price_suggestion_disclaimer">Suggestion only — your asking price is never changed automatically.</string>
 </resources>
