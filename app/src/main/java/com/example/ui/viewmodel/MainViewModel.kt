@@ -126,6 +126,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -360,19 +361,13 @@ class MainViewModel(
     private val _gigWorkDrafts = MutableStateFlow<Map<String, GigAgreementDraft>>(emptyMap())
     val gigWorkDrafts: StateFlow<Map<String, GigAgreementDraft>> = _gigWorkDrafts.asStateFlow()
 
-    private val _readConversationTimestamps = MutableStateFlow(
-        localPrefsStore?.loadReadConversationTimestamps(currentUserId).orEmpty()
-    )
+    private val _readConversationTimestamps = MutableStateFlow<Map<String, Long>>(emptyMap())
     val readConversationTimestamps: StateFlow<Map<String, Long>> =
         _readConversationTimestamps.asStateFlow()
 
-    private val _savedBaselinePrices = MutableStateFlow(
-        localPrefsStore?.loadSavedBaselinePrices(currentUserId).orEmpty()
-    )
+    private val _savedBaselinePrices = MutableStateFlow<Map<String, Long>>(emptyMap())
 
-    private val _reportedListings = MutableStateFlow(
-        localPrefsStore?.loadReportedListings(currentUserId).orEmpty()
-    )
+    private val _reportedListings = MutableStateFlow<Map<String, String>>(emptyMap())
     val reportedListings: StateFlow<Map<String, String>> = _reportedListings.asStateFlow()
 
     private val _reportActionBusy = MutableStateFlow(false)
@@ -1463,12 +1458,31 @@ class MainViewModel(
 
     init {
         Firebase.auth.currentUser?.let { user ->
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 profileRepository.ensureProfile(user)
             }
         }
-        observeNotificationTriggers()
-        observeAutoProxyTriggers()
+        viewModelScope.launch(Dispatchers.IO) {
+            val store = localPrefsStore ?: return@launch
+            val loadedReadTimestamps = store.loadReadConversationTimestamps(currentUserId)
+            val loadedBaselines = store.loadSavedBaselinePrices(currentUserId)
+            val loadedReports = store.loadReportedListings(currentUserId)
+
+            if (loadedReadTimestamps.isNotEmpty()) {
+                _readConversationTimestamps.update { current -> loadedReadTimestamps + current }
+            }
+            if (loadedBaselines.isNotEmpty()) {
+                _savedBaselinePrices.update { current -> loadedBaselines + current }
+            }
+            if (loadedReports.isNotEmpty()) {
+                _reportedListings.update { current -> loadedReports + current }
+            }
+        }
+        viewModelScope.launch {
+            delay(300L)
+            observeNotificationTriggers()
+            observeAutoProxyTriggers()
+        }
     }
 
     private fun observeAutoProxyTriggers() {

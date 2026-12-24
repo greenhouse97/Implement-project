@@ -1,7 +1,14 @@
-package com.example.ui.components
+package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import com.example.ui.components.AffordabilitySafeguardCard
+import com.example.ui.components.AnimatedExpandChevron
+import com.example.ui.components.ClearOfferDisclosuresCard
+import com.example.ui.components.FlexibleFirstDueDateSection
+import com.example.ui.components.SimulatedMvrPreCheckCard
+import com.example.ui.components.eligibilityCollapseTransition
+import com.example.ui.components.eligibilityExpandTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement

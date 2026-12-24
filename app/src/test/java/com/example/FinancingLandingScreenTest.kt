@@ -9,8 +9,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import com.example.ui.components.FinancingLandingScreen
-import com.example.ui.components.FinancingOptionsHubCard
+import com.example.ui.screens.FinancingLandingScreen
+import com.example.ui.screens.FinancingOptionsHubCard
 import com.example.ui.theme.DriveLocalTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

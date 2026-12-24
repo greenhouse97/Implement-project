@@ -400,7 +400,7 @@ fun OutStateImportChecklistSheet(
                     ) {
                         Icon(imageVector = Icons.Outlined.Info, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                         Text(
-                            text = "DriveLocal is an independent informational platform providing legal readiness guidance for out-of-state transfers and import compliance. We are not affiliated with any state DMV, EPA, NHTSA, or US Customs & Border Protection.",
+                            text = "Local Lemon Car is an independent informational platform providing legal readiness guidance for out-of-state transfers and import compliance. We are not affiliated with any state DMV, EPA, NHTSA, or US Customs & Border Protection.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )

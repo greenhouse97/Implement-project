@@ -162,6 +162,8 @@ private val TOP_LEVEL_TABS = listOf(
     TopLevelTab(ROUTE_PROFILE, "Profile", Icons.Rounded.Person, Icons.Outlined.PersonOutline)
 )
 
+private val TOP_LEVEL_ROUTES: Set<String> = TOP_LEVEL_TABS.map { it.route }.toSet()
+
 internal fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
         trySend(auth.currentUser)
@@ -253,7 +255,7 @@ private fun AuthenticatedApp(currentUserId: String) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showTopLevelNav = currentRoute in TOP_LEVEL_TABS.map { it.route }
+    val showTopLevelNav = currentRoute in TOP_LEVEL_ROUTES
 
     val snackbarHostState = remember { SnackbarHostState() }
     val actionMessage by mainViewModel.actionMessage.collectAsStateWithLifecycle()
