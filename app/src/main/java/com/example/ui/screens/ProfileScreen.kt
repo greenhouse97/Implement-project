@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,25 +17,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,6 +80,8 @@ import com.example.data.model.GigLeaseApplication
 import com.example.data.model.JurisdictionRegistrationEngine
 import com.example.data.model.SellerTitlePrep
 import com.example.data.model.UiState
+import com.example.ui.components.DealerProfileSetupSheet
+import com.example.ui.components.DealerWarrantyBadge
 import com.example.ui.components.DriverLicenseVerificationDialog
 import com.example.ui.components.EditActiveListingDialog
 import com.example.ui.components.BrandLogoBadge
@@ -130,7 +137,10 @@ fun ProfileScreen(
     onCreateListing: () -> Unit,
     onOpenLiveSupport: () -> Unit,
     onOpenFaq: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenDealershipDirectory: () -> Unit = {},
+    onOpenDealerStorefront: (String) -> Unit = {},
+    onOpenDealerPortal: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -159,6 +169,9 @@ fun ProfileScreen(
     var showEditDialog by remember { mutableStateOf(false) }
     var showVerifyDialog by remember { mutableStateOf(false) }
     var showCreateAlertDialog by remember { mutableStateOf(false) }
+    var showDealerSetupSheet by remember { mutableStateOf(false) }
+    val myDealership by viewModel.myDealership.collectAsStateWithLifecycle()
+    val dealershipSaveBusy by viewModel.dealershipSaveBusy.collectAsStateWithLifecycle()
     var listingToEdit by remember { mutableStateOf<CarListing?>(null) }
     var listingToDelete by remember { mutableStateOf<CarListing?>(null) }
     var activeTitlePrepForSheet by remember { mutableStateOf<SellerTitlePrep?>(null) }
@@ -416,6 +429,98 @@ fun ProfileScreen(
 
             // SELLER HUB: Verification Prompt + Manage Active & Sold Listings
             if (showSellerSections) {
+                item(key = "seller_dealership_hub_card") {
+                    val dealer = myDealership
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_dealership_hub_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Storefront,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dealer?.name?.ifBlank { null }
+                                            ?: stringResource(R.string.dealer_setup_hub_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = when {
+                                            dealer == null -> stringResource(R.string.dealer_setup_hub_subtitle)
+                                            dealer.active -> "Active storefront · ${dealer.hoursLabel}"
+                                            else -> "Paused storefront (hidden from public directory)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (dealer != null && dealer.hasWarrantyCoverage()) {
+                                DealerWarrantyBadge(warrantyText = dealer.warrantySummary)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { showDealerSetupSheet = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_manage_dealership_button")
+                                ) {
+                                    Text(
+                                        if (dealer != null) stringResource(R.string.dealer_setup_edit_cta)
+                                        else stringResource(R.string.dealer_setup_start_cta)
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (dealer != null) {
+                                            onOpenDealerStorefront(dealer.effectiveDealerId())
+                                        } else {
+                                            onOpenDealershipDirectory()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_view_dealerships_button")
+                                ) {
+                                    Text(
+                                        if (dealer != null) stringResource(R.string.dealership_visit_storefront)
+                                        else stringResource(R.string.explore_dealerships_shortcut)
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = onOpenDealerPortal,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("profile_open_dealer_portal_button")
+                            ) {
+                                Text(stringResource(R.string.dealer_portal_open_cta))
+                            }
+                        }
+                    }
+                }
                 item {
                     SellerVerificationPromptCard(
                         isVerified = isCurrentUserVerified,
@@ -859,7 +964,7 @@ fun ProfileScreen(
                                 .height(48.dp)
                                 .testTag("profile_faq_button")
                         ) {
-                            Icon(Icons.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.faq_title))
                         }
@@ -958,6 +1063,9 @@ fun ProfileScreen(
             listing = editingListing,
             allActiveListings = allMarketplaceCars,
             searchRadiusMiles = locationFilter.radiusMiles,
+            onLoadGallerySlots = { targetId, coverBase64 ->
+                viewModel.loadListingGalleryForEditor(targetId, coverBase64)
+            },
             onDismiss = { listingToEdit = null },
             onSave = { price, mileage, condition, description, onComplete ->
                 viewModel.updateActiveListing(
@@ -966,6 +1074,18 @@ fun ProfileScreen(
                     mileage = mileage,
                     condition = condition,
                     description = description
+                ) { result ->
+                    onComplete(result.isSuccess)
+                }
+            },
+            onSaveWithGallery = { price, mileage, condition, description, gallerySlots, onComplete ->
+                viewModel.updateActiveListing(
+                    listingId = editingListing.id,
+                    price = price,
+                    mileage = mileage,
+                    condition = condition,
+                    description = description,
+                    updatedGallerySlots = gallerySlots
                 ) { result ->
                     onComplete(result.isSuccess)
                 }
@@ -1113,6 +1233,10 @@ fun ProfileScreen(
             },
             driveSureInspection = roomInspection,
             onOpenDriveSureInspection = { showProfileInspectionSheet = true },
+            onOpenListingForReview = { reviewListingId ->
+                activeProfileWizardRoomId = null
+                onOpenListing(reviewListingId)
+            },
             onDismiss = { activeProfileWizardRoomId = null }
         )
         if (showProfileInspectionSheet && roomInspection != null) {
@@ -1284,6 +1408,38 @@ fun ProfileScreen(
             onOpenInbox = onOpenMessages,
             onCreateListing = onCreateListing,
             onDismiss = { showPerformanceDashboard = false }
+        )
+    }
+
+    if (showDealerSetupSheet) {
+        DealerProfileSetupSheet(
+            existingProfile = myDealership,
+            defaultCity = city.ifBlank { locationFilter.cityLabel },
+            isSaving = dealershipSaveBusy,
+            onSave = { name, dCity, address, phone, hours, warranty, months, makes, desc, active ->
+                viewModel.saveMyDealershipProfile(
+                    name = name,
+                    city = dCity,
+                    streetAddress = address,
+                    phone = phone,
+                    hoursLabel = hours,
+                    warrantySummary = warranty,
+                    warrantyMonths = months,
+                    specialtyMakes = makes,
+                    description = desc,
+                    active = active
+                ) { success ->
+                    if (success) showDealerSetupSheet = false
+                }
+            },
+            onDeactivate = if (myDealership?.active == true) {
+                {
+                    viewModel.deactivateMyDealership { success ->
+                        if (success) showDealerSetupSheet = false
+                    }
+                }
+            } else null,
+            onDismiss = { showDealerSetupSheet = false }
         )
     }
 }

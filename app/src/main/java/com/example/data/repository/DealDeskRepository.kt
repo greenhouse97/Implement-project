@@ -79,6 +79,15 @@ class DealDeskRepository(
         if (deal.buyerId != uid) {
             return Result.failure(IllegalStateException("Only the authenticated buyer can submit a Deal Desk offer."))
         }
+        if (deal.listingId.isBlank() || deal.sellerId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Listing or seller information is missing."))
+        }
+        if (deal.proposedPriceUsd !in DealDeskEngine.MIN_PRICE_USD..DealDeskEngine.MAX_PRICE_USD) {
+            return Result.failure(IllegalArgumentException("Proposed price must be between ${DealDeskEngine.MIN_PRICE_USD} and ${DealDeskEngine.MAX_PRICE_USD}."))
+        }
+        if (deal.depositAmountUsd < 0L || deal.depositAmountUsd > deal.proposedPriceUsd) {
+            return Result.failure(IllegalArgumentException("Deposit must be between $0 and the proposed price."))
+        }
         val docId = DealDeskEngine.resolveDealId(deal.listingId, uid)
         val path = "$collectionPath/$docId"
         return try {
@@ -137,6 +146,12 @@ class DealDeskRepository(
             val uid = requireUserId()
             if (updated.buyerId != uid) {
                 return Result.failure(IllegalStateException("Only the authenticated buyer can submit a revised offer."))
+            }
+            if (updated.proposedPriceUsd !in DealDeskEngine.MIN_PRICE_USD..DealDeskEngine.MAX_PRICE_USD) {
+                return Result.failure(IllegalArgumentException("Proposed price must be between ${DealDeskEngine.MIN_PRICE_USD} and ${DealDeskEngine.MAX_PRICE_USD}."))
+            }
+            if (updated.depositAmountUsd < 0L || updated.depositAmountUsd > updated.proposedPriceUsd) {
+                return Result.failure(IllegalArgumentException("Deposit must be between $0 and the proposed price."))
             }
             val updates = mapOf<String, Any?>(
                 "status" to DealDeskStatus.PROPOSED.key,

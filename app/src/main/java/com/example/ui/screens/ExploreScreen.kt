@@ -31,13 +31,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.GpsFixed
-import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.LocationOn
@@ -99,11 +100,13 @@ import com.example.R
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.VerifiedUser
 import com.example.data.model.CarSortOption
 import com.example.data.model.GigLeaseApplication
 import com.example.data.model.JurisdictionRegistrationEngine
 import com.example.data.model.MarketplaceConstants
+import com.example.data.model.SavedSearchMatchEngine
 import com.example.data.model.UiState
 import com.example.location.GeoUtils
 import com.example.ui.components.BrandLogoBadge
@@ -117,6 +120,7 @@ import com.example.ui.components.GigLeasePickupPaymentScreen
 import com.example.ui.components.GigLeaseTrackingDashboardScreen
 import com.example.ui.components.HomeClosingProgressCard
 import com.example.ui.components.HomeGigLeaseShortcutCard
+import com.example.ui.components.InlineErrorRetryBanner
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.MonthlyBudgetFilterCard
 import com.example.ui.components.NearbyCarsMapView
@@ -142,7 +146,9 @@ fun ExploreScreen(
     onOpenListing: (String) -> Unit,
     onCreateListing: () -> Unit,
     onOpenFaq: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenDirections: (String) -> Unit = {},
+    onOpenDealerships: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -167,9 +173,18 @@ fun ExploreScreen(
     val trueCostSaveState by viewModel.trueCostSaveState.collectAsStateWithLifecycle()
     val gigLeaseApplicationsState by viewModel.gigLeaseApplicationsState.collectAsStateWithLifecycle()
     val gigLeaseSaveState by viewModel.gigLeaseSaveState.collectAsStateWithLifecycle()
+    val savedSearchesState by viewModel.savedSearchesState.collectAsStateWithLifecycle()
 
     val allActiveListings = (activeListingsState as? UiState.Success)?.data.orEmpty()
     val gigLeaseApplications = (gigLeaseApplicationsState as? UiState.Success)?.data.orEmpty()
+    val savedSearches = (savedSearchesState as? UiState.Success)?.data.orEmpty()
+    val savedSearchMatches = remember(savedSearches, allActiveListings) {
+        SavedSearchMatchEngine.findMatches(savedSearches, allActiveListings)
+    }
+    val uniqueSavedMatchCount = remember(savedSearchMatches) {
+        SavedSearchMatchEngine.uniqueMatchCount(savedSearchMatches)
+    }
+    val topSavedSearchMatch = savedSearchMatches.firstOrNull()
     val matchingCount = (filteredState as? UiState.Success)?.data?.size ?: 0
     val recentSearches = (recentSearchesState as? UiState.Success)?.data.orEmpty()
     val allConversations = (conversationsState as? UiState.Success)?.data.orEmpty()
@@ -204,6 +219,7 @@ fun ExploreScreen(
     var activeHomePickupAppId by rememberSaveable { mutableStateOf<String?>(null) }
     var activeHomePickupInitialTab by rememberSaveable { mutableStateOf(PickupPaymentTab.PAYMENTS) }
     var activeHomeGigLeaseApp by remember { mutableStateOf<GigLeaseApplication?>(null) }
+    var dismissedMatchAlertId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -302,27 +318,58 @@ fun ExploreScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    val firstMapListingId = (filteredState as? UiState.Success)?.data?.firstOrNull()?.listing?.id
+                                    if (!firstMapListingId.isNullOrBlank()) {
+                                        IconButton(
+                                            onClick = { onOpenDirections(firstMapListingId) },
+                                            modifier = Modifier.testTag("explore_directions_shortcut_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Directions,
+                                                contentDescription = "Directions and meetup map",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = onOpenFaq,
                                         modifier = Modifier.testTag("explore_faq_button")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.HelpOutline,
+                                            imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
                                             contentDescription = "Help and FAQ"
                                         )
                                     }
-                                    AssistChip(
-                                        onClick = { showSaveAlertDialog = true },
-                                        label = { Text("Save Alert") },
-                                        leadingIcon = {
-                                            Icon(
-                                                Icons.Outlined.NotificationsActive,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        modifier = Modifier.testTag("save_alert_chip")
-                                    )
+                                    BadgedBox(
+                                        badge = {
+                                            if (uniqueSavedMatchCount > 0) {
+                                                Badge(
+                                                    modifier = Modifier.testTag("save_alert_match_badge")
+                                                ) {
+                                                    Text(
+                                                        if (uniqueSavedMatchCount > 99) "99+" else uniqueSavedMatchCount.toString()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        AssistChip(
+                                            onClick = { showSaveAlertDialog = true },
+                                            label = { Text("Save Alert") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Outlined.NotificationsActive,
+                                                    contentDescription = if (uniqueSavedMatchCount > 0) {
+                                                        "$uniqueSavedMatchCount saved alert matches"
+                                                    } else {
+                                                        null
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("save_alert_chip")
+                                        )
+                                    }
                                 }
                             }
 
@@ -371,7 +418,7 @@ fun ExploreScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.primaryContainer,
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(48.dp)
                                         .clickable { openFilterSidebar() }
                                         .testTag("map_filter_sort_button")
                                 ) {
@@ -413,9 +460,11 @@ fun ExploreScreen(
                                         .padding(16.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    EmptyStateCard(
+                                    InlineErrorRetryBanner(
                                         title = "Unable to load local cars",
-                                        subtitle = state.message
+                                        message = state.message,
+                                        onRetry = { viewModel.retryActiveListings() },
+                                        testTag = "explore_map_error_banner"
                                     )
                                 }
                             }
@@ -428,6 +477,7 @@ fun ExploreScreen(
                                     verifiedSellerIds = verifiedSellerIds,
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onOpenListing = onOpenListing,
+                                    onOpenDirections = onOpenDirections,
                                     onRadiusChange = { miles -> viewModel.updateRadiusMiles(miles) },
                                     onToggleLimitByRadius = { limit -> viewModel.toggleLimitByRadius(limit) },
                                     onRecenterToMyLocation = {
@@ -507,22 +557,40 @@ fun ExploreScreen(
                                             modifier = Modifier.testTag("explore_faq_button")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.HelpOutline,
+                                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
                                                 contentDescription = "Help and FAQ"
                                             )
                                         }
-                                        AssistChip(
-                                            onClick = { showSaveAlertDialog = true },
-                                            label = { Text("Save Alert") },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Outlined.NotificationsActive,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            modifier = Modifier.testTag("save_alert_chip")
-                                        )
+                                        BadgedBox(
+                                            badge = {
+                                                if (uniqueSavedMatchCount > 0) {
+                                                    Badge(
+                                                        modifier = Modifier.testTag("save_alert_match_badge")
+                                                    ) {
+                                                        Text(
+                                                            if (uniqueSavedMatchCount > 99) "99+" else uniqueSavedMatchCount.toString()
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            AssistChip(
+                                                onClick = { showSaveAlertDialog = true },
+                                                label = { Text("Save Alert") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Outlined.NotificationsActive,
+                                                        contentDescription = if (uniqueSavedMatchCount > 0) {
+                                                            "$uniqueSavedMatchCount saved alert matches"
+                                                        } else {
+                                                            null
+                                                        },
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("save_alert_chip")
+                                            )
+                                        }
                                     }
                                 }
 
@@ -543,6 +611,79 @@ fun ExploreScreen(
                                 }
                             }
                         }
+
+                // Live Saved Search Alert Matches Banner
+                if (topSavedSearchMatch != null && dismissedMatchAlertId != topSavedSearchMatch.savedSearch.id) {
+                    item(key = "explore_saved_match_banner") {
+                        val alertLabel = topSavedSearchMatch.savedSearch.label
+                            .ifBlank { topSavedSearchMatch.savedSearch.keyword }
+                            .ifBlank { topSavedSearchMatch.savedSearch.bodyType }
+                            .ifBlank { "Saved Alert" }
+                        val matchWord = if (topSavedSearchMatch.matchCount == 1) "car matches" else "cars match"
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("explore_saved_match_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "${topSavedSearchMatch.matchCount} $matchWord \"$alertLabel\"",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = topSavedSearchMatch.sampleListingTitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { viewModel.applySavedSearch(topSavedSearchMatch.savedSearch) },
+                                    modifier = Modifier.testTag("explore_saved_match_view_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.explore_saved_match_cta),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { dismissedMatchAlertId = topSavedSearchMatch.savedSearch.id },
+                                    modifier = Modifier.testTag("explore_saved_match_dismiss_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss match alert",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Live Synced Closing Room Progress Card
                 item {
@@ -995,6 +1136,37 @@ fun ExploreScreen(
                                     .testTag("preset_verified_sellers_chip")
                             )
 
+                            FilterChip(
+                                selected = exploreFilter.onlyDealers,
+                                onClick = { viewModel.toggleOnlyDealersExploreFilter() },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Storefront,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.explore_dealers_only_chip)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("explore_dealers_only_chip")
+                            )
+
+                            AssistChip(
+                                onClick = onOpenDealerships,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Storefront,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(stringResource(R.string.explore_dealerships_shortcut)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("explore_dealerships_shortcut")
+                            )
+
                             val electricSelected = exploreFilter.fuelType.equals("Electric", ignoreCase = true)
                             FilterChip(
                                 selected = electricSelected,
@@ -1263,9 +1435,11 @@ fun ExploreScreen(
 
                     is UiState.Error -> {
                         item {
-                            EmptyStateCard(
+                            InlineErrorRetryBanner(
                                 title = "Unable to load local cars",
-                                subtitle = state.message
+                                message = state.message,
+                                onRetry = { viewModel.retryActiveListings() },
+                                testTag = "explore_list_error_banner"
                             )
                         }
                     }
@@ -1546,6 +1720,10 @@ fun ExploreScreen(
             },
             driveSureInspection = roomInspection,
             onOpenDriveSureInspection = { showWizardInspectionSheet = true },
+            onOpenListingForReview = { reviewListingId ->
+                activeWizardRoomId = null
+                onOpenListing(reviewListingId)
+            },
             onDismiss = { activeWizardRoomId = null }
         )
         if (showWizardInspectionSheet && roomInspection != null) {

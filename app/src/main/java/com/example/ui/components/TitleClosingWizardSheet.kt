@@ -163,6 +163,7 @@ fun TitleClosingWizardSheet(
     onOpenDriveSureInspection: (() -> Unit)? = null,
     dealDeskNegotiation: DealDeskNegotiation? = null,
     onOpenDealDesk: (() -> Unit)? = null,
+    onOpenListingForReview: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1125,7 +1126,7 @@ fun TitleClosingWizardSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (canSyncDealTerms && dealDeskNegotiation != null) {
+                            if (canSyncDealTerms) {
                                 Button(
                                     onClick = {
                                         val synced = DealDeskClosingHandoffEngine.applyAcceptedDealToRoom(
@@ -2593,10 +2594,30 @@ fun TitleClosingWizardSheet(
                                 }
                             }
 
+                            var handoverPhotoUris by remember(activeRoomId) {
+                                mutableStateOf<Map<String, android.net.Uri>>(emptyMap())
+                            }
                             PhysicalHandoverChecklistCard(
                                 completedIds = handoverChecklistIds,
                                 timestamps = handoverTimestamps,
                                 isSyncedWithCounterparty = linkedBuyerId.isNotBlank() && linkedSellerId.isNotBlank(),
+                                attachedPhotoUris = handoverPhotoUris,
+                                onAttachPhoto = { itemId, uri ->
+                                    handoverPhotoUris = handoverPhotoUris + (itemId to uri)
+                                },
+                                onRemovePhoto = { itemId ->
+                                    handoverPhotoUris = handoverPhotoUris - itemId
+                                },
+                                onLeaveReview = if (
+                                    onOpenListingForReview != null &&
+                                    !linkedListingId.isNullOrBlank() &&
+                                    currentUserId != linkedSellerId
+                                ) {
+                                    {
+                                        onDismiss()
+                                        onOpenListingForReview(linkedListingId.orEmpty())
+                                    }
+                                } else null,
                                 onToggleItem = { itemId ->
                                     val actorTag = when {
                                         currentUserId.isNotBlank() && currentUserId == linkedSellerId -> "Seller"

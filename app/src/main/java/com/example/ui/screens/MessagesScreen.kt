@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -42,11 +44,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,8 +64,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.CarListing
 import com.example.data.model.Conversation
+import com.example.data.model.ConversationFilterEngine
+import com.example.data.model.ConversationRoleFilter
+import com.example.data.model.ConversationStatusFilter
 import com.example.data.model.SaleConfirmationHelpers
 import com.example.data.model.UiState
+import com.example.data.model.UnreadConversationEngine
 import com.example.data.model.VehicleSaleConfirmation
 import com.example.ui.components.CarPhoto
 import com.example.ui.components.BrandLogoBadge
@@ -69,12 +77,6 @@ import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Formatters
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.viewmodel.MainViewModel
-
-private enum class ConversationRoleFilter(val label: String) {
-    ALL("All"),
-    BUYING("Buying"),
-    SELLING("Selling")
-}
 
 @Composable
 fun MessagesScreen(
@@ -89,9 +91,12 @@ fun MessagesScreen(
     val isLoadingMoreConversations by viewModel.isLoadingMoreConversations.collectAsStateWithLifecycle()
     val activeListingsState by viewModel.activeListingsState.collectAsStateWithLifecycle()
     val saleConfirmationsState by viewModel.saleConfirmationsState.collectAsStateWithLifecycle()
+    val readTimestamps by viewModel.readConversationTimestamps.collectAsStateWithLifecycle()
+    val unreadTotal by viewModel.unreadConversationCount.collectAsStateWithLifecycle()
 
-    var searchQuery by remember { mutableStateOf("") }
-    var roleFilter by remember { mutableStateOf(ConversationRoleFilter.ALL) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var roleFilter by rememberSaveable { mutableStateOf(ConversationRoleFilter.ALL) }
+    var statusFilter by rememberSaveable { mutableStateOf(ConversationStatusFilter.ALL) }
     var showNewConversationDialog by remember { mutableStateOf(false) }
 
     val allActive = (activeListingsState as? UiState.Success)?.data.orEmpty()
@@ -133,10 +138,20 @@ fun MessagesScreen(
                         testTag = "messages_brand_logo"
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.messages_title),
-                            style = MaterialTheme.typography.headlineMedium
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.messages_title),
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            if (unreadTotal > 0) {
+                                Badge(modifier = Modifier.testTag("messages_header_unread_badge")) {
+                                    Text("$unreadTotal new")
+                                }
+                            }
+                        }
                         Text(
                             text = stringResource(R.string.messages_subtitle),
                             style = MaterialTheme.typography.bodySmall,
@@ -239,7 +254,8 @@ fun MessagesScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     ConversationRoleFilter.entries.forEach { filter ->
                         val count = when (filter) {
@@ -251,8 +267,72 @@ fun MessagesScreen(
                             selected = roleFilter == filter,
                             onClick = { roleFilter = filter },
                             label = { Text("${filter.label} ($count)") },
-                            modifier = Modifier.testTag("messages_filter_${filter.name.lowercase()}")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("messages_filter_${filter.name.lowercase()}")
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val unreadFilterCount = UnreadConversationEngine.unreadCount(
+                        conversations = existingConversations,
+                        currentUserId = viewModel.currentUserId,
+                        readTimestamps = readTimestamps
+                    )
+                    val salePendingCount = existingConversations.count { conv ->
+                        val sale = saleConfirmationMap[conv.id]?.takeIf { it.status != "cancelled" }
+                        sale != null && !SaleConfirmationHelpers.isCompleted(sale)
+                    }
+                    val finalizedCount = existingConversations.count { conv ->
+                        val sale = saleConfirmationMap[conv.id]?.takeIf { it.status != "cancelled" }
+                        sale != null && SaleConfirmationHelpers.isCompleted(sale)
+                    }
+
+                    ConversationStatusFilter.entries.forEach { sFilter ->
+                        val label = when (sFilter) {
+                            ConversationStatusFilter.ALL -> sFilter.label
+                            ConversationStatusFilter.UNREAD -> "${sFilter.label} ($unreadFilterCount)"
+                            ConversationStatusFilter.SALE_PENDING -> "${sFilter.label} ($salePendingCount)"
+                            ConversationStatusFilter.FINALIZED -> "${sFilter.label} ($finalizedCount)"
+                        }
+                        FilterChip(
+                            selected = statusFilter == sFilter,
+                            onClick = {
+                                statusFilter = if (statusFilter == sFilter && sFilter != ConversationStatusFilter.ALL) {
+                                    ConversationStatusFilter.ALL
+                                } else {
+                                    sFilter
+                                }
+                            },
+                            label = { Text(label) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("messages_status_filter_${sFilter.name.lowercase()}")
+                        )
+                    }
+
+                    if (unreadTotal > 0) {
+                        TextButton(
+                            onClick = { viewModel.markAllConversationsRead() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("messages_mark_all_read_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Mark all read")
+                        }
                     }
                 }
             }
@@ -265,10 +345,11 @@ fun MessagesScreen(
                 }
 
                 is UiState.Error -> {
-                    EmptyStateCard(
-                        icon = Icons.Outlined.ChatBubbleOutline,
+                    com.example.ui.components.InlineErrorRetryBanner(
                         title = "Unable to load messages",
-                        subtitle = state.message
+                        message = state.message,
+                        onRetry = { viewModel.retryConversations() },
+                        testTag = "messages_error_banner"
                     )
                 }
 
@@ -300,21 +381,24 @@ fun MessagesScreen(
                             }
                         }
                     } else {
-                        val filteredConversations = remember(state.data, roleFilter, searchQuery, viewModel.currentUserId) {
-                            val kw = searchQuery.trim().lowercase()
-                            state.data.filter { conv ->
-                                val matchesRole = when (roleFilter) {
-                                    ConversationRoleFilter.ALL -> true
-                                    ConversationRoleFilter.BUYING -> conv.buyerId == viewModel.currentUserId
-                                    ConversationRoleFilter.SELLING -> conv.sellerId == viewModel.currentUserId
-                                }
-                                val matchesKeyword = kw.isEmpty() ||
-                                    conv.listingTitle.lowercase().contains(kw) ||
-                                    conv.sellerName.lowercase().contains(kw) ||
-                                    conv.buyerName.lowercase().contains(kw) ||
-                                    conv.lastMessage.lowercase().contains(kw)
-                                matchesRole && matchesKeyword
-                            }
+                        val filteredConversations = remember(
+                            state.data,
+                            roleFilter,
+                            statusFilter,
+                            searchQuery,
+                            viewModel.currentUserId,
+                            readTimestamps,
+                            saleConfirmationMap
+                        ) {
+                            ConversationFilterEngine.filter(
+                                conversations = state.data,
+                                currentUserId = viewModel.currentUserId,
+                                roleFilter = roleFilter,
+                                statusFilter = statusFilter,
+                                query = searchQuery,
+                                readTimestamps = readTimestamps,
+                                saleConfirmations = saleConfirmationMap
+                            )
                         }
 
                         if (filteredConversations.isEmpty()) {
@@ -329,12 +413,21 @@ fun MessagesScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(filteredConversations, key = { it.id }) { conv ->
+                                    val isUnread = UnreadConversationEngine.isUnread(
+                                        conv = conv,
+                                        currentUserId = viewModel.currentUserId,
+                                        readTimestamps = readTimestamps
+                                    )
                                     ConversationListItem(
                                         conv = conv,
                                         photoBase64 = listingPhotoLookup[conv.listingId],
                                         saleConfirmation = saleConfirmationMap[conv.id],
                                         currentUserId = viewModel.currentUserId,
-                                        onClick = { onOpenConversation(conv.id) }
+                                        isUnread = isUnread,
+                                        onClick = {
+                                            viewModel.markConversationRead(conv.id, conv.updatedAt)
+                                            onOpenConversation(conv.id)
+                                        }
                                     )
                                 }
                                 if (hasMoreConversations) {
@@ -397,12 +490,12 @@ private fun ConversationListItem(
     photoBase64: String?,
     saleConfirmation: VehicleSaleConfirmation?,
     currentUserId: String,
+    isUnread: Boolean,
     onClick: () -> Unit
 ) {
     val isBuyer = conv.buyerId == currentUserId
     val otherName = if (isBuyer) conv.sellerName else conv.buyerName
     val roleLabel = if (isBuyer) "Seller" else "Buyer"
-    val hasIncomingReply = conv.lastSenderId.isNotBlank() && conv.lastSenderId != currentUserId
     val previewLine = if (conv.lastSenderId == currentUserId) {
         "You: ${conv.lastMessage}"
     } else {
@@ -412,7 +505,7 @@ private fun ConversationListItem(
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = if (hasIncomingReply) 3.dp else 1.dp,
+        tonalElevation = if (isUnread) 3.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("conversation_card_${conv.id}")
@@ -445,17 +538,19 @@ private fun ConversationListItem(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (hasIncomingReply) {
+                        if (isUnread) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(8.dp)
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .testTag("conversation_unread_dot_${conv.id}")
                             ) {}
                         }
                         Text(
                             text = "$otherName ($roleLabel)",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (hasIncomingReply) FontWeight.Bold else FontWeight.SemiBold,
+                            fontWeight = if (isUnread) FontWeight.Bold else FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -463,7 +558,8 @@ private fun ConversationListItem(
                     Text(
                         text = Formatters.relativeTime(conv.updatedAt),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
                 Text(
@@ -476,12 +572,12 @@ private fun ConversationListItem(
                 Text(
                     text = previewLine,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (hasIncomingReply) {
+                    color = if (isUnread) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    fontWeight = if (hasIncomingReply) FontWeight.Medium else FontWeight.Normal,
+                    fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

@@ -32,7 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Handshake
@@ -95,6 +97,8 @@ import com.example.data.model.RegistrationPrepDraft
 import com.example.data.model.SaleConfirmationHelpers
 import com.example.data.model.ScamRiskAssessment
 import com.example.data.model.SellerRatingSummary
+import com.example.data.model.TestDriveAppointment
+import com.example.data.model.TestDriveEngine
 import com.example.data.model.TransitCoverageTier
 import com.example.data.model.TransitDuration
 import com.example.data.model.TransitInsurancePass
@@ -128,6 +132,8 @@ import com.example.ui.components.RegistrationPrepBannerCard
 import com.example.ui.components.RegistrationPrepModalSheet
 import com.example.ui.components.SellerRatingPill
 import com.example.ui.components.SellerVerifiedBadge
+import com.example.ui.components.TestDriveAppointmentBannerCard
+import com.example.ui.components.TestDriveScheduleSheet
 import com.example.ui.components.TitleClosingWizardSheet
 import com.example.ui.components.TransitInsuranceBannerCard
 import com.example.ui.components.TransitInsuranceFlowSheet
@@ -198,7 +204,8 @@ fun ListingMessagingScreen(
     currentUserName: String,
     onBack: () -> Unit,
     onOpenListing: (String) -> Unit,
-    onStartVideoCall: ((listingId: String, listingTitle: String, listingPrice: Long, calleeId: String, calleeName: String) -> Unit)? = null
+    onStartVideoCall: ((listingId: String, listingTitle: String, listingPrice: Long, calleeId: String, calleeName: String) -> Unit)? = null,
+    onOpenDirections: ((listingId: String, conversationId: String) -> Unit)? = null
 ) {
     val conversationsState by mainViewModel.conversationsState.collectAsStateWithLifecycle()
     val sellerRatingsMap by mainViewModel.sellerRatingsMap.collectAsStateWithLifecycle()
@@ -217,6 +224,8 @@ fun ListingMessagingScreen(
     val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
     val dealDesks by mainViewModel.dealDesks.collectAsStateWithLifecycle()
     val dealDeskBusy by mainViewModel.dealDeskActionBusy.collectAsStateWithLifecycle()
+    val testDriveAppointments by mainViewModel.testDriveAppointments.collectAsStateWithLifecycle()
+    val testDriveBusy by mainViewModel.testDriveActionBusy.collectAsStateWithLifecycle()
 
     var listing by remember(listingId) { mutableStateOf<CarListing?>(mainViewModel.findListingById(listingId)) }
     var isLoadingListing by remember(listingId) { mutableStateOf(listing == null) }
@@ -237,6 +246,13 @@ fun ListingMessagingScreen(
         list.firstOrNull {
             it.id == expectedConvId ||
                 (it.listingId == listingId && it.buyerId == mainViewModel.currentUserId)
+        }
+    }
+
+    LaunchedEffect(existingConversation?.id, existingConversation?.updatedAt, existingConversation?.lastSenderId) {
+        val activeConv = existingConversation ?: return@LaunchedEffect
+        if (activeConv.id.isNotBlank()) {
+            mainViewModel.markConversationRead(activeConv.id, activeConv.updatedAt)
         }
     }
 
@@ -341,6 +357,15 @@ fun ListingMessagingScreen(
                 (insp.sellerId == mainViewModel.currentUserId || insp.buyerId == mainViewModel.currentUserId)
         }
     }
+    val expectedAppointmentId = remember(listingId, mainViewModel.currentUserId) {
+        TestDriveEngine.resolveAppointmentId(listingId, mainViewModel.currentUserId)
+    }
+    val matchingTestDrive = remember(testDriveAppointments, expectedAppointmentId, listingId, mainViewModel.currentUserId) {
+        testDriveAppointments.firstOrNull { appt ->
+            appt.effectiveId() == expectedAppointmentId ||
+                (appt.listingId == listingId && appt.buyerId == mainViewModel.currentUserId)
+        }
+    }
     val allConversationsList = (conversationsState as? UiState.Success)?.data.orEmpty()
 
     ListingMessagingScaffold(
@@ -413,6 +438,29 @@ fun ListingMessagingScreen(
         onCancelDealDeskTitleContingency = { deal, reason ->
             mainViewModel.cancelDealDeskTitleContingency(deal, reason)
         },
+        testDriveAppointment = matchingTestDrive,
+        testDriveBusy = testDriveBusy,
+        onProposeOrReRequestTestDrive = { targetListing, dateLabel, timeWindow, location, note, hasTradeIn, tradeInSummary, existingAppt, onDone ->
+            mainViewModel.proposeOrReRequestTestDrive(
+                listing = targetListing,
+                scheduledDateLabel = dateLabel,
+                timeWindowLabel = timeWindow,
+                meetupLocation = location,
+                buyerNote = note,
+                hasTradeIn = hasTradeIn,
+                tradeInSummary = tradeInSummary,
+                existingAppointment = existingAppt
+            ) { res -> onDone(res.isSuccess) }
+        },
+        onRescheduleTestDrive = { appt, dateLabel, timeWindow, location, note, onDone ->
+            mainViewModel.rescheduleTestDrive(appt, dateLabel, timeWindow, location, note) { res ->
+                onDone(res.isSuccess)
+            }
+        },
+        onConfirmTestDrive = { appt -> mainViewModel.confirmTestDrive(appt) },
+        onDeclineTestDrive = { appt -> mainViewModel.declineTestDrive(appt) },
+        onCancelTestDrive = { appt -> mainViewModel.cancelTestDrive(appt) },
+        onCompleteTestDrive = { appt -> mainViewModel.completeTestDrive(appt) },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
         activeConversations = allConversationsList,
@@ -576,6 +624,9 @@ fun ListingMessagingScreen(
                 )
             }
         } else null,
+        onOpenDirections = if (car != null && onOpenDirections != null) {
+            { onOpenDirections(car.id, existingConversation?.id.orEmpty()) }
+        } else null,
         onSendMessage = { messageText, selectedPayment, includePaymentTag, onSent ->
             if (car == null) {
                 sendError = "Listing details are still loading. Please try again."
@@ -634,7 +685,8 @@ fun ChatThreadScreen(
     currentUserName: String,
     onBack: () -> Unit,
     onOpenListing: (String) -> Unit,
-    onStartVideoCall: ((listingId: String, listingTitle: String, listingPrice: Long, calleeId: String, calleeName: String) -> Unit)? = null
+    onStartVideoCall: ((listingId: String, listingTitle: String, listingPrice: Long, calleeId: String, calleeName: String) -> Unit)? = null,
+    onOpenDirections: ((listingId: String, conversationId: String) -> Unit)? = null
 ) {
     val convState by chatViewModel.conversationState.collectAsStateWithLifecycle()
     val messagesState by chatViewModel.messagesState.collectAsStateWithLifecycle()
@@ -658,6 +710,8 @@ fun ChatThreadScreen(
     val inspectionBusy by mainViewModel.inspectionActionBusy.collectAsStateWithLifecycle()
     val dealDesks by mainViewModel.dealDesks.collectAsStateWithLifecycle()
     val dealDeskBusy by mainViewModel.dealDeskActionBusy.collectAsStateWithLifecycle()
+    val testDriveAppointments by mainViewModel.testDriveAppointments.collectAsStateWithLifecycle()
+    val testDriveBusy by mainViewModel.testDriveActionBusy.collectAsStateWithLifecycle()
     val conversationsUi by mainViewModel.conversationsState.collectAsStateWithLifecycle()
 
     val conv = (convState as? UiState.Success)?.data
@@ -669,6 +723,13 @@ fun ChatThreadScreen(
         val id = conv?.listingId ?: return@LaunchedEffect
         if (referencedListing == null) {
             referencedListing = mainViewModel.fetchListingById(id)
+        }
+    }
+
+    LaunchedEffect(conv?.id, conv?.updatedAt, conv?.lastSenderId) {
+        val liveConv = conv ?: return@LaunchedEffect
+        if (liveConv.id.isNotBlank()) {
+            mainViewModel.markConversationRead(liveConv.id, liveConv.updatedAt)
         }
     }
 
@@ -732,6 +793,14 @@ fun ChatThreadScreen(
         inspections.firstOrNull { insp ->
             insp.listingId == lId &&
                 (conv.buyerId.isBlank() || insp.buyerId == conv.buyerId)
+        }
+    }
+    val matchingTestDrive = remember(testDriveAppointments, conv?.listingId, conv?.buyerId, chatViewModel.currentUserId) {
+        val lId = conv?.listingId ?: return@remember null
+        val buyerId = conv.buyerId.ifBlank { chatViewModel.currentUserId }
+        val expectedId = TestDriveEngine.resolveAppointmentId(lId, buyerId)
+        testDriveAppointments.firstOrNull { appt ->
+            appt.effectiveId() == expectedId || (appt.listingId == lId && appt.buyerId == buyerId)
         }
     }
     val allConversationsList = (conversationsUi as? UiState.Success)?.data.orEmpty()
@@ -806,6 +875,29 @@ fun ChatThreadScreen(
         onCancelDealDeskTitleContingency = { deal, reason ->
             mainViewModel.cancelDealDeskTitleContingency(deal, reason)
         },
+        testDriveAppointment = matchingTestDrive,
+        testDriveBusy = testDriveBusy,
+        onProposeOrReRequestTestDrive = { targetListing, dateLabel, timeWindow, location, note, hasTradeIn, tradeInSummary, existingAppt, onDone ->
+            mainViewModel.proposeOrReRequestTestDrive(
+                listing = targetListing,
+                scheduledDateLabel = dateLabel,
+                timeWindowLabel = timeWindow,
+                meetupLocation = location,
+                buyerNote = note,
+                hasTradeIn = hasTradeIn,
+                tradeInSummary = tradeInSummary,
+                existingAppointment = existingAppt
+            ) { res -> onDone(res.isSuccess) }
+        },
+        onRescheduleTestDrive = { appt, dateLabel, timeWindow, location, note, onDone ->
+            mainViewModel.rescheduleTestDrive(appt, dateLabel, timeWindow, location, note) { res ->
+                onDone(res.isSuccess)
+            }
+        },
+        onConfirmTestDrive = { appt -> mainViewModel.confirmTestDrive(appt) },
+        onDeclineTestDrive = { appt -> mainViewModel.declineTestDrive(appt) },
+        onCancelTestDrive = { appt -> mainViewModel.cancelTestDrive(appt) },
+        onCompleteTestDrive = { appt -> mainViewModel.completeTestDrive(appt) },
         matchingAuction = matchingAuction,
         matchingProxyBid = matchingAuction?.let { myProxyBids[it.id] },
         activeConversations = allConversationsList,
@@ -953,6 +1045,9 @@ fun ChatThreadScreen(
                 )
             }
         } else null,
+        onOpenDirections = if (conv != null && onOpenDirections != null) {
+            { onOpenDirections(conv.listingId, conv.id) }
+        } else null,
         onSendMessage = { messageText, _, _, onSent ->
             chatViewModel.sendMessage(currentUserName, messageText, onSent)
         }
@@ -1014,6 +1109,7 @@ private fun ListingMessagingScaffold(
     onUpdateBackupProtectionDraft: (String, BackupProtectionDraft) -> Unit = { _, _ -> },
     onShareBackupProtectionToChat: (CarListing, BackupProtectionDraft, ScamRiskAssessment) -> Unit = { _, _, _ -> },
     onStartVideoCall: (() -> Unit)? = null,
+    onOpenDirections: (() -> Unit)? = null,
     hasMoreMessages: Boolean = false,
     isLoadingMoreMessages: Boolean = false,
     onLoadEarlierMessages: () -> Unit = {},
@@ -1038,6 +1134,14 @@ private fun ListingMessagingScaffold(
     onDeclineDealDeskOffer: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
     onWithdrawDealDeskOffer: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
     onCancelDealDeskTitleContingency: (DealDeskNegotiation, String) -> Unit = { _, _ -> },
+    testDriveAppointment: TestDriveAppointment? = null,
+    testDriveBusy: Boolean = false,
+    onProposeOrReRequestTestDrive: (CarListing, String, String, String, String, Boolean, String?, TestDriveAppointment?, (Boolean) -> Unit) -> Unit = { _, _, _, _, _, _, _, _, cb -> cb(false) },
+    onRescheduleTestDrive: (TestDriveAppointment, String, String, String, String, (Boolean) -> Unit) -> Unit = { _, _, _, _, _, cb -> cb(false) },
+    onConfirmTestDrive: (TestDriveAppointment) -> Unit = {},
+    onDeclineTestDrive: (TestDriveAppointment) -> Unit = {},
+    onCancelTestDrive: (TestDriveAppointment) -> Unit = {},
+    onCompleteTestDrive: (TestDriveAppointment) -> Unit = {},
     matchingAuction: VehicleAuction? = null,
     matchingProxyBid: AuctionProxyBid? = null,
     activeConversations: List<Conversation> = emptyList(),
@@ -1066,6 +1170,8 @@ private fun ListingMessagingScaffold(
     var showAuctionArena by remember { mutableStateOf(false) }
     var showDriveSureSheet by remember { mutableStateOf(false) }
     var showDealDeskSheet by remember { mutableStateOf(false) }
+    var showTestDriveSheet by remember { mutableStateOf(false) }
+    var reschedulingTestDrive by remember { mutableStateOf<TestDriveAppointment?>(null) }
     var handoffClosingRoom by remember { mutableStateOf<ClosingRoom?>(null) }
     var previewInsuranceDoc by remember { mutableStateOf<InsuranceSummaryDocument?>(null) }
     val listState = rememberLazyListState()
@@ -1191,6 +1297,18 @@ private fun ListingMessagingScaffold(
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.deal_desk_open_cta))
+                        }
+                    }
+                    if (onOpenDirections != null && targetListingId.isNotBlank()) {
+                        IconButton(
+                            onClick = onOpenDirections,
+                            modifier = Modifier.testTag("chat_directions_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Directions,
+                                contentDescription = "Directions and meetup map",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                     if (onStartVideoCall != null) {
@@ -1488,6 +1606,66 @@ private fun ListingMessagingScaffold(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
 
+                    if (testDriveAppointment != null) {
+                        TestDriveAppointmentBannerCard(
+                            appointment = testDriveAppointment,
+                            currentUserId = currentUserId,
+                            isBusy = testDriveBusy,
+                            onConfirm = { onConfirmTestDrive(testDriveAppointment) },
+                            onOpenReschedule = { reschedulingTestDrive = testDriveAppointment },
+                            onDecline = { onDeclineTestDrive(testDriveAppointment) },
+                            onCancel = { onCancelTestDrive(testDriveAppointment) },
+                            onComplete = { onCompleteTestDrive(testDriveAppointment) },
+                            onOpenDirectionsFallback = onOpenDirections,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    } else if (!isOwnListing && !isInspectionOwner && listing != null && listing.status == "active") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("chat_test_drive_prompt_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EventAvailable,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.test_drive_schedule_cta),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showTestDriveSheet = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("chat_book_test_drive_button")
+                                ) {
+                                    Text("Schedule")
+                                }
+                            }
+                        }
+                    }
+
                     val showTransitBanner = (listing != null && listing.status == "active") ||
                         transitPass != null ||
                         isDualConfirmedSale
@@ -1581,7 +1759,7 @@ private fun ListingMessagingScaffold(
                                     val transitNeedsMyConfirm = (transitPass?.status == "pending_seller" && isBannerSeller) ||
                                         (transitPass?.status == "pending_buyer" && !isBannerSeller)
                                     val generateCertificateAction: (() -> Unit)? = when {
-                                        transitNeedsMyConfirm && transitPass != null -> {
+                                        transitNeedsMyConfirm -> {
                                             { onConfirmTransitPass(transitPass) }
                                         }
                                         transitPass?.status == "issued" -> {
@@ -1992,6 +2170,10 @@ private fun ListingMessagingScaffold(
                     showDealDeskSheet = true
                 }
             } else null,
+            onOpenListingForReview = { reviewListingId ->
+                handoffClosingRoom = null
+                onOpenListing(reviewListingId)
+            },
             onDismiss = { handoffClosingRoom = null }
         )
     }
@@ -2048,6 +2230,52 @@ private fun ListingMessagingScaffold(
                 }
             },
             onDismiss = { showDealDeskSheet = false }
+        )
+    }
+
+    if ((showTestDriveSheet || reschedulingTestDrive != null) && listing != null) {
+        val activeAppt = reschedulingTestDrive
+        val defaultSpot = activeAppt?.meetupLocation?.ifBlank { null }
+            ?: "${listing.effectiveDealerName()} · ${listing.city}"
+        TestDriveScheduleSheet(
+            listingTitle = listing.title,
+            defaultLocation = defaultSpot,
+            isRescheduleMode = activeAppt != null,
+            isBusy = testDriveBusy,
+            initialDateLabel = activeAppt?.scheduledDateLabel.orEmpty(),
+            initialTimeWindowLabel = activeAppt?.timeWindowLabel.orEmpty(),
+            initialHasTradeIn = activeAppt?.hasTradeIn == true,
+            initialTradeInSummary = activeAppt?.tradeInSummary.orEmpty(),
+            onSubmit = { dateLabel, timeWindowLabel, location, note, hasTradeIn, tradeInSummary ->
+                if (activeAppt != null) {
+                    onRescheduleTestDrive(
+                        activeAppt,
+                        dateLabel,
+                        timeWindowLabel,
+                        location,
+                        note
+                    ) { ok ->
+                        if (ok) reschedulingTestDrive = null
+                    }
+                } else {
+                    onProposeOrReRequestTestDrive(
+                        listing,
+                        dateLabel,
+                        timeWindowLabel,
+                        location,
+                        note,
+                        hasTradeIn,
+                        tradeInSummary.takeIf { hasTradeIn && it.isNotBlank() },
+                        testDriveAppointment
+                    ) { ok ->
+                        if (ok) showTestDriveSheet = false
+                    }
+                }
+            },
+            onDismiss = {
+                showTestDriveSheet = false
+                reschedulingTestDrive = null
+            }
         )
     }
 }

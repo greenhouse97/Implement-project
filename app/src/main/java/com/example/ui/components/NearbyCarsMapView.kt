@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
@@ -206,7 +208,8 @@ fun NearbyCarsMapView(
     verifiedSellerIds: Set<String> = emptySet(),
     onRadiusChange: ((Int) -> Unit)? = null,
     onToggleLimitByRadius: ((Boolean) -> Unit)? = null,
-    onRecenterToMyLocation: (() -> Unit)? = null
+    onRecenterToMyLocation: (() -> Unit)? = null,
+    onOpenDirections: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -880,7 +883,8 @@ fun NearbyCarsMapView(
                         isSellerVerified = car.sellerVerified || verifiedSellerIds.contains(car.sellerId),
                         onToggleFavorite = { onToggleFavorite(car) },
                         onDismiss = { cardDismissed = true },
-                        onViewDetails = { onOpenListing(car.id) }
+                        onViewDetails = { onOpenListing(car.id) },
+                        onDirections = onOpenDirections?.let { cb -> { cb(car.id) } }
                     )
                 }
             }
@@ -897,7 +901,8 @@ private fun SelectedMapCarPreviewCard(
     isSellerVerified: Boolean = false,
     onToggleFavorite: () -> Unit,
     onDismiss: () -> Unit,
-    onViewDetails: () -> Unit
+    onViewDetails: () -> Unit,
+    onDirections: (() -> Unit)? = null
 ) {
     ElevatedCard(
         shape = MaterialTheme.shapes.large,
@@ -1016,19 +1021,48 @@ private fun SelectedMapCarPreviewCard(
                 }
             }
 
-            Button(
-                onClick = onViewDetails,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("map_open_car_details_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(stringResource(R.string.map_view_details))
-                Spacer(Modifier.width(6.dp))
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
+                if (onDirections != null) {
+                    FilledTonalButton(
+                        onClick = onDirections,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("map_open_directions_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Directions,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.directions_open_cta),
+                            maxLines = 1
+                        )
+                    }
+                }
+                Button(
+                    onClick = onViewDetails,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("map_open_car_details_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.map_view_details),
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

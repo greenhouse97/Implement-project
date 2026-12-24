@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,7 +88,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.CarListing
+import com.example.data.model.EditableGallerySlot
 import com.example.data.model.FirstTimeTitleComplianceEngine
+import com.example.data.model.GuidedPhotoSlotEngine
+import com.example.data.model.GuidedPhotoSlotType
 import com.example.data.model.ListingCoachEngine
 import com.example.data.model.ListingCoachFieldTarget
 import com.example.data.model.ListingCoachInput
@@ -99,7 +103,9 @@ import com.example.data.repository.ListingDraftData
 import com.example.data.repository.ListingDraftStore
 import com.example.ui.components.CarPhoto
 import com.example.ui.components.CreateListingFirstTimeMsoCard
+import com.example.ui.components.DealerWarrantyBadge
 import com.example.ui.components.DriverLicenseVerificationDialog
+import com.example.ui.components.GuidedPhotoSlotPickerRow
 import com.example.ui.components.ImageCompressUtils
 import com.example.ui.components.ListingBuyerPreviewDialog
 import com.example.ui.components.ListingCoachCard
@@ -126,6 +132,10 @@ fun CreateListingScreen(
     val vinLookupState by viewModel.vinLookupState.collectAsStateWithLifecycle()
     val isCurrentUserVerified by viewModel.isCurrentUserVerified.collectAsStateWithLifecycle()
     val sellerVerificationState by viewModel.sellerVerificationState.collectAsStateWithLifecycle()
+    val myDealership by viewModel.myDealership.collectAsStateWithLifecycle()
+    var listAsDealership by rememberSaveable(myDealership?.dealerId) {
+        mutableStateOf(myDealership?.active == true)
+    }
     var showVerifyDialog by remember { mutableStateOf(false) }
     var showBuyerPreviewDialog by remember { mutableStateOf(false) }
 
@@ -157,6 +167,9 @@ fun CreateListingScreen(
     }
     var description by remember { mutableStateOf("") }
     var photoBase64 by rememberSaveable { mutableStateOf<String?>(null) }
+    var gallerySlots by remember {
+        mutableStateOf<List<EditableGallerySlot>>(GuidedPhotoSlotEngine.initialEditableSlots())
+    }
     var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -226,6 +239,7 @@ fun CreateListingScreen(
             }
             description = savedDraft.description
             photoBase64 = savedDraft.photoBase64
+            gallerySlots = GuidedPhotoSlotEngine.initialEditableSlots(coverPhotoBase64 = savedDraft.photoBase64)
             firstTimeMsoEnabled = savedDraft.firstTimeMsoEnabled
             draftRestoredBanner = true
         }
@@ -280,7 +294,12 @@ fun CreateListingScreen(
             }
             isProcessingPhoto = false
             if (encoded != null) {
-                photoBase64 = encoded
+                gallerySlots = GuidedPhotoSlotEngine.updateSlotPhoto(
+                    slots = gallerySlots,
+                    targetType = GuidedPhotoSlotType.COVER_FRONT,
+                    newPhotoBase64 = encoded
+                )
+                photoBase64 = GuidedPhotoSlotEngine.effectiveCoverPhotoBase64(gallerySlots) ?: encoded
             } else {
                 errorMsg = context.getString(R.string.photo_processing_error)
             }
@@ -539,6 +558,7 @@ fun CreateListingScreen(
                                     mpgText = ""
                                     description = ""
                                     photoBase64 = null
+                                    gallerySlots = GuidedPhotoSlotEngine.initialEditableSlots()
                                     draftRestoredBanner = false
                                     draftSavedMessage = null
                                 },
@@ -669,7 +689,14 @@ fun CreateListingScreen(
                                     .padding(8.dp)
                             ) {
                                 IconButton(
-                                    onClick = { photoBase64 = null },
+                                    onClick = {
+                                        gallerySlots = GuidedPhotoSlotEngine.updateSlotPhoto(
+                                            slots = gallerySlots,
+                                            targetType = GuidedPhotoSlotType.COVER_FRONT,
+                                            newPhotoBase64 = null
+                                        )
+                                        photoBase64 = GuidedPhotoSlotEngine.effectiveCoverPhotoBase64(gallerySlots)
+                                    },
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("remove_car_photo_button")
@@ -769,6 +796,16 @@ fun CreateListingScreen(
                             Text(stringResource(R.string.choose_from_gallery))
                         }
                     }
+
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+
+                    GuidedPhotoSlotPickerRow(
+                        slots = gallerySlots,
+                        onSlotsChange = { updated ->
+                            gallerySlots = updated
+                            photoBase64 = GuidedPhotoSlotEngine.effectiveCoverPhotoBase64(updated)
+                        }
+                    )
                     }
                 }
 
@@ -1392,6 +1429,66 @@ fun CreateListingScreen(
                     }
                 )
 
+                val activeStorefront = myDealership?.takeIf { it.active }
+                if (activeStorefront != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("post_as_dealer_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Storefront,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.post_as_dealer_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.post_as_dealer_subtitle,
+                                                activeStorefront.name,
+                                                activeStorefront.warrantySummary
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = listAsDealership,
+                                    onCheckedChange = { listAsDealership = it },
+                                    modifier = Modifier.testTag("post_as_dealer_switch")
+                                )
+                            }
+                            if (listAsDealership && activeStorefront.hasWarrantyCoverage()) {
+                                DealerWarrantyBadge(warrantyText = activeStorefront.warrantySummary)
+                            }
+                        }
+                    }
+                }
+
                 SellerVerificationPromptCard(
                     isVerified = isCurrentUserVerified,
                     isListingContext = true,
@@ -1461,6 +1558,7 @@ fun CreateListingScreen(
                                     description = description.trim(),
                                     imageKey = defaultImageKeyForBodyType(bodyType),
                                     photoBase64 = photoBase64,
+                                    gallerySlots = gallerySlots,
                                     vin = vinText.ifBlank { null },
                                     acceptedPaymentMethods = orderedMethods,
                                     installmentCadences = MarketplaceConstants.INSTALLMENT_CADENCES.filter {
@@ -1474,7 +1572,8 @@ fun CreateListingScreen(
                                         emptyList()
                                     },
                                     allowRentToOwnZeroDown = gigWorkEligible && allowRentToOwnZeroDown,
-                                    pendingTitlePrep = if (firstTimeMsoEnabled) pendingTitlePrep else null
+                                    pendingTitlePrep = if (firstTimeMsoEnabled) pendingTitlePrep else null,
+                                    listAsDealership = listAsDealership && myDealership?.active == true
                                 ) { result ->
                                     isSubmitting = false
                                     result.onSuccess { newId ->

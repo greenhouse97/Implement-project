@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,17 +32,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RequestQuote
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
@@ -65,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,6 +90,7 @@ import com.example.data.model.BackupProtectionEngine
 import com.example.data.model.CarListing
 import com.example.data.model.GigWorkEngine
 import com.example.data.model.JurisdictionRegistrationEngine
+import com.example.data.model.ListingShareHelper
 import com.example.data.model.MarketplaceConstants
 import com.example.data.model.SaleConfirmationHelpers
 import com.example.data.model.SellerRatingSummary
@@ -125,18 +136,27 @@ import com.example.data.model.AuctionFormatters
 import com.example.data.model.AuctionStatus
 import com.example.data.model.ClosingRoom
 import com.example.data.model.FirstTimeTitleComplianceEngine
+import com.example.data.model.GuidedPhotoSlotEngine
 import com.example.data.model.SellerTitlePrep
+import com.example.data.model.TestDriveAppointment
 import com.example.data.model.VehicleAuction
 import com.example.data.model.DriveSureInspection
 import com.example.ui.components.CarDetailFirstTimeTitleCard
 import com.example.ui.components.ClosingHandoffBannerCard
 import com.example.ui.components.DriveSureInspectionBanner
 import com.example.ui.components.DriveSureInspectionSheet
+import com.example.ui.components.EditActiveListingDialog
 import com.example.ui.components.LiveAuctionArenaDialog
 import com.example.ui.components.HostAuctionDialog
+import com.example.ui.components.DealerWarrantyBadge
 import com.example.ui.components.ExpandedVehicleMapDialog
+import com.example.ui.components.ReportListingSheet
 import com.example.ui.components.SellerFirstTimeTitleChecklistSheet
+import com.example.ui.components.SwipeableListingGallery
+import com.example.ui.components.TestDriveAppointmentBannerCard
+import com.example.ui.components.TestDriveScheduleSheet
 import com.example.ui.components.TitleClosingWizardSheet
+import com.example.ui.components.TradeInEstimatorSheet
 import com.example.ui.components.VehicleLocationMapCard
 import com.example.ui.components.WriteReviewDialog
 import com.example.ui.viewmodel.MainViewModel
@@ -152,7 +172,9 @@ fun CarDetailScreen(
     onBack: () -> Unit,
     onMessageSeller: (String, String) -> Unit,
     onOpenListing: ((String) -> Unit)? = null,
-    onVideoCallSeller: ((CarListing) -> Unit)? = null
+    onVideoCallSeller: ((CarListing) -> Unit)? = null,
+    onOpenDirections: ((String) -> Unit)? = null,
+    onOpenDealerStorefront: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
@@ -203,9 +225,23 @@ fun CarDetailScreen(
     var showMsoChecklistSheet by remember { mutableStateOf(false) }
     var showDriveSureSheet by remember { mutableStateOf(false) }
     var handoffClosingRoom by remember { mutableStateOf<ClosingRoom?>(null) }
+    var showReportSheet by rememberSaveable { mutableStateOf(false) }
+    var showTradeInSheet by rememberSaveable { mutableStateOf(false) }
+    var reportError by remember { mutableStateOf<String?>(null) }
     val inspectionsState by viewModel.inspectionsState.collectAsStateWithLifecycle()
     val inspections by viewModel.inspections.collectAsStateWithLifecycle()
     val inspectionBusy by viewModel.inspectionActionBusy.collectAsStateWithLifecycle()
+    val reportedListings by viewModel.reportedListings.collectAsStateWithLifecycle()
+    val reportBusy by viewModel.reportActionBusy.collectAsStateWithLifecycle()
+    val dealershipsState by viewModel.dealershipsState.collectAsStateWithLifecycle()
+    val myDealership by viewModel.myDealership.collectAsStateWithLifecycle()
+    val activeListingsState by viewModel.activeListingsState.collectAsStateWithLifecycle()
+    val listingGalleriesCache by viewModel.listingGalleriesCache.collectAsStateWithLifecycle()
+    val testDriveAppointments by viewModel.testDriveAppointments.collectAsStateWithLifecycle()
+    val testDriveBusy by viewModel.testDriveActionBusy.collectAsStateWithLifecycle()
+    var showTestDriveSheet by remember { mutableStateOf(false) }
+    var reschedulingTestDrive by remember { mutableStateOf<TestDriveAppointment?>(null) }
+    var showEditListingDialog by remember { mutableStateOf(false) }
     var selectedPaymentMethod by remember { mutableStateOf("Cash") }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
@@ -229,6 +265,7 @@ fun CarDetailScreen(
     }
 
     LaunchedEffect(listingId) {
+        viewModel.loadListingGallery(listingId)
         val loaded = viewModel.fetchListingById(listingId)
         listing = loaded
         isLoading = false
@@ -305,6 +342,23 @@ fun CarDetailScreen(
         }
         byAuction ?: closingRooms.firstOrNull { it.listingId == listingId }
     }
+    val matchingTestDrive: TestDriveAppointment? = remember(
+        testDriveAppointments,
+        listingId,
+        isOwner,
+        viewModel.currentUserId
+    ) {
+        if (!isOwner) {
+            testDriveAppointments.firstOrNull {
+                it.listingId == listingId && it.buyerId == viewModel.currentUserId
+            }
+        } else {
+            val listingAppts = testDriveAppointments.filter { it.listingId == listingId }
+            listingAppts.firstOrNull {
+                it.status == "REQUESTED" || it.status == "RESCHEDULED" || it.status == "CONFIRMED"
+            } ?: listingAppts.firstOrNull()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -320,6 +374,71 @@ fun CarDetailScreen(
                 },
                 actions = {
                     if (currentCar != null) {
+                        if (isOwner && currentCar.status == "active") {
+                            IconButton(
+                                onClick = { showEditListingDialog = true },
+                                modifier = Modifier.testTag("detail_edit_listing_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = stringResource(R.string.edit_listing_title)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                val distMiles = GeoUtils.distanceMiles(
+                                    locationFilter.latitude,
+                                    locationFilter.longitude,
+                                    currentCar.latitude,
+                                    currentCar.longitude
+                                )
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, currentCar.title)
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        ListingShareHelper.buildShareText(currentCar, distMiles)
+                                    )
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, context.getString(R.string.detail_share_listing_cd))
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        "No app available to share this listing.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.testTag("detail_share_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = stringResource(R.string.detail_share_listing_cd)
+                            )
+                        }
+                        if (!isOwner) {
+                            IconButton(
+                                onClick = {
+                                    reportError = null
+                                    showReportSheet = true
+                                },
+                                modifier = Modifier.testTag("detail_report_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Flag,
+                                    contentDescription = stringResource(R.string.detail_report_listing_cd),
+                                    tint = if (reportedListings.containsKey(currentCar.id)) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { viewModel.toggleFavorite(currentCar) },
                             modifier = Modifier.testTag("detail_favorite_button")
@@ -460,13 +579,10 @@ fun CarDetailScreen(
                             .padding(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        CarPhoto(
-                            imageKey = currentCar.imageKey,
-                            photoBase64 = currentCar.photoBase64,
-                            contentDescription = currentCar.title,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(260.dp)
+                        SwipeableListingGallery(
+                            listing = currentCar,
+                            fetchedSlots = listingGalleriesCache[currentCar.id].orEmpty(),
+                            heightDp = 260
                         )
 
                         Column(
@@ -509,6 +625,33 @@ fun CarDetailScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
+                                }
+                            }
+
+                            val reportedReason = reportedListings[currentCar.id]
+                            if (!reportedReason.isNullOrBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(50.dp),
+                                    modifier = Modifier.testTag("detail_reported_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Flag,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.report_sheet_reported_badge, reportedReason),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
                                 }
                             }
 
@@ -602,7 +745,7 @@ fun CarDetailScreen(
                                 }
                             )
 
-                            val listingInspection = remember(inspections, listingId, currentCar?.sellerId, viewModel.currentUserId, isOwner) {
+                            val listingInspection = remember(inspections, listingId, currentCar.sellerId, viewModel.currentUserId, isOwner) {
                                 inspections.firstOrNull { insp ->
                                     insp.listingId == listingId &&
                                         (isOwner || insp.buyerId == viewModel.currentUserId)
@@ -723,6 +866,157 @@ fun CarDetailScreen(
                                 }
                             }
 
+                            val activeDealershipList = (dealershipsState as? UiState.Success)?.data.orEmpty()
+                            val targetDealerId = currentCar.effectiveDealerId() ?: currentCar.sellerId
+                            val matchedDealerProfile = remember(activeDealershipList, myDealership, targetDealerId, currentCar) {
+                                activeDealershipList.firstOrNull { it.effectiveDealerId() == targetDealerId }
+                                    ?: myDealership?.takeIf { it.effectiveDealerId() == targetDealerId && it.active }
+                            }
+                            if (currentCar.isDealerListing() || matchedDealerProfile != null) {
+                                val resolvedDealerName = matchedDealerProfile?.name?.ifBlank { null }
+                                    ?: currentCar.effectiveDealerName()
+                                val resolvedWarranty = matchedDealerProfile?.warrantySummary?.ifBlank { null }
+                                    ?: currentCar.dealerWarrantyLabel.orEmpty()
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_dealer_storefront_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.weight(1f),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Storefront,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.secondary
+                                                )
+                                                Column {
+                                                    Text(
+                                                        text = resolvedDealerName,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = matchedDealerProfile?.hoursLabel
+                                                            ?: stringResource(R.string.dealership_verified_badge),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            if (onOpenDealerStorefront != null) {
+                                                FilledTonalButton(
+                                                    onClick = { onOpenDealerStorefront(targetDealerId) },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("detail_visit_dealer_button")
+                                                ) {
+                                                    Text(stringResource(R.string.dealership_visit_storefront))
+                                                }
+                                            }
+                                        }
+                                        if (resolvedWarranty.isNotBlank()) {
+                                            DealerWarrantyBadge(
+                                                warrantyText = resolvedWarranty,
+                                                testTag = "detail_dealer_warranty_badge"
+                                            )
+                                        }
+                                        if (!isOwner && currentCar.status == "active") {
+                                            OutlinedButton(
+                                                onClick = { showTradeInSheet = true },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("detail_trade_in_button")
+                                            ) {
+                                                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(stringResource(R.string.trade_in_cta))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (matchingTestDrive != null) {
+                                TestDriveAppointmentBannerCard(
+                                    appointment = matchingTestDrive,
+                                    currentUserId = viewModel.currentUserId,
+                                    isBusy = testDriveBusy,
+                                    onConfirm = { viewModel.confirmTestDrive(matchingTestDrive) },
+                                    onOpenReschedule = { reschedulingTestDrive = matchingTestDrive },
+                                    onDecline = { viewModel.declineTestDrive(matchingTestDrive) },
+                                    onCancel = { viewModel.cancelTestDrive(matchingTestDrive) },
+                                    onComplete = { viewModel.completeTestDrive(matchingTestDrive) },
+                                    onOpenDirectionsFallback = onOpenDirections?.let { cb -> { cb(currentCar.id) } }
+                                )
+                            } else if (!isOwner && currentCar.status == "active") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_test_drive_prompt_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.test_drive_schedule_cta),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = if (currentCar.isDealerListing()) {
+                                                    "Reserve a showroom appointment with ${currentCar.effectiveDealerName()} — syncs directly to chat."
+                                                } else {
+                                                    "Propose a day, time window & safe meetup spot with ${currentCar.sellerName}."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        FilledTonalButton(
+                                            onClick = { showTestDriveSheet = true },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("detail_schedule_test_drive_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.EventAvailable,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Schedule")
+                                        }
+                                    }
+                                }
+                            }
+
                             // Description
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Seller Notes", style = MaterialTheme.typography.titleMedium)
@@ -738,7 +1032,8 @@ fun CarDetailScreen(
                                 car = currentCar,
                                 distanceMiles = distMiles,
                                 isSellerVerified = currentCar.sellerVerified || verifiedSellerIds.contains(currentCar.sellerId),
-                                onExpandMap = { showExpandedMapDialog = true }
+                                onExpandMap = { showExpandedMapDialog = true },
+                                onOpenDirections = onOpenDirections?.let { cb -> { cb(currentCar.id) } }
                             )
 
                             // Vehicle History & Safety Recalls (NHTSA + CarsXE + CARFAX/AutoCheck)
@@ -1435,6 +1730,12 @@ fun CarDetailScreen(
             },
             driveSureInspection = listingInspectionForRoom,
             onOpenDriveSureInspection = { showDriveSureSheet = true },
+            onOpenListingForReview = {
+                handoffClosingRoom = null
+                if (!isOwner) {
+                    showReviewDialog = true
+                }
+            },
             onDismiss = { handoffClosingRoom = null }
         )
     }
@@ -1503,7 +1804,8 @@ fun CarDetailScreen(
             onRadiusChange = { viewModel.updateRadiusMiles(it) },
             onToggleLimitByRadius = { viewModel.toggleLimitByRadius(it) },
             onRecenterToMyLocation = onRecenterToMyLocation,
-            onDismiss = { showExpandedMapDialog = false }
+            onDismiss = { showExpandedMapDialog = false },
+            onOpenDirections = onOpenDirections?.let { cb -> { cb(currentCar.id) } }
         )
     }
 
@@ -1626,6 +1928,136 @@ fun CarDetailScreen(
                 )
             },
             onDismiss = { activeGigLeaseApp = null }
+        )
+    }
+
+    if (showReportSheet && currentCar != null && !isOwner) {
+        ReportListingSheet(
+            listing = currentCar,
+            alreadyReportedReason = reportedListings[currentCar.id],
+            isSubmitting = reportBusy,
+            errorMessage = reportError,
+            onDismiss = { showReportSheet = false },
+            onSubmit = { reason, details ->
+                reportError = null
+                viewModel.submitListingReport(
+                    listing = currentCar,
+                    reason = reason,
+                    details = details
+                ) { result ->
+                    result.onSuccess {
+                        showReportSheet = false
+                    }.onFailure { err ->
+                        reportError = err.localizedMessage ?: "Failed to submit report."
+                    }
+                }
+            }
+        )
+    }
+
+    if (showTradeInSheet && currentCar != null) {
+        TradeInEstimatorSheet(
+            dealerName = currentCar.effectiveDealerName(),
+            targetListing = currentCar,
+            onSendTradeInMessage = { _, message ->
+                onMessageSeller(currentCar.id, message)
+            },
+            onDismiss = { showTradeInSheet = false }
+        )
+    }
+
+    if ((showTestDriveSheet || reschedulingTestDrive != null) && currentCar != null) {
+        val activeAppt = reschedulingTestDrive
+        val activeDealershipList = (dealershipsState as? UiState.Success)?.data.orEmpty()
+        val matchedDealer = activeDealershipList.firstOrNull {
+            it.effectiveDealerId() == (currentCar.effectiveDealerId() ?: currentCar.sellerId)
+        }
+        val defaultSpot = activeAppt?.meetupLocation?.ifBlank { null }
+            ?: matchedDealer?.formattedFullAddress()?.ifBlank { null }
+            ?: "${currentCar.effectiveDealerName()} · ${currentCar.city}"
+        TestDriveScheduleSheet(
+            listingTitle = currentCar.title,
+            defaultLocation = defaultSpot,
+            isRescheduleMode = activeAppt != null,
+            isBusy = testDriveBusy,
+            initialDateLabel = activeAppt?.scheduledDateLabel.orEmpty(),
+            initialTimeWindowLabel = activeAppt?.timeWindowLabel.orEmpty(),
+            initialHasTradeIn = activeAppt?.hasTradeIn == true,
+            initialTradeInSummary = activeAppt?.tradeInSummary.orEmpty(),
+            onSubmit = { dateLabel, timeWindowLabel, location, note, hasTradeIn, tradeInSummary ->
+                if (activeAppt != null) {
+                    viewModel.rescheduleTestDrive(
+                        appointment = activeAppt,
+                        scheduledDateLabel = dateLabel,
+                        timeWindowLabel = timeWindowLabel,
+                        meetupLocation = location,
+                        responseNote = note
+                    ) { res ->
+                        if (res.isSuccess) {
+                            reschedulingTestDrive = null
+                        }
+                    }
+                } else {
+                    viewModel.proposeOrReRequestTestDrive(
+                        listing = currentCar,
+                        scheduledDateLabel = dateLabel,
+                        timeWindowLabel = timeWindowLabel,
+                        meetupLocation = location,
+                        buyerNote = note,
+                        hasTradeIn = hasTradeIn,
+                        tradeInSummary = tradeInSummary.takeIf { hasTradeIn && it.isNotBlank() },
+                        existingAppointment = matchingTestDrive
+                    ) { res ->
+                        if (res.isSuccess) {
+                            showTestDriveSheet = false
+                        }
+                    }
+                }
+            },
+            onDismiss = {
+                showTestDriveSheet = false
+                reschedulingTestDrive = null
+            }
+        )
+    }
+
+    if (showEditListingDialog && currentCar != null) {
+        val allActive = (activeListingsState as? UiState.Success)?.data.orEmpty()
+        EditActiveListingDialog(
+            listing = currentCar,
+            allActiveListings = allActive,
+            searchRadiusMiles = locationFilter.radiusMiles,
+            onDismiss = { showEditListingDialog = false },
+            onLoadGallerySlots = { id, cover ->
+                viewModel.loadListingGalleryForEditor(id, cover)
+            },
+            onSaveWithGallery = { price, mileage, condition, desc, updatedSlots, onComplete ->
+                viewModel.updateActiveListing(
+                    listingId = currentCar.id,
+                    price = price,
+                    mileage = mileage,
+                    condition = condition,
+                    description = desc,
+                    updatedGallerySlots = updatedSlots
+                ) { res ->
+                    res.onSuccess {
+                        val populated = GuidedPhotoSlotEngine.populatedSlots(updatedSlots)
+                        val newCover = GuidedPhotoSlotEngine.effectiveCoverPhotoBase64(updatedSlots)
+                        listing = currentCar.copy(
+                            price = price,
+                            mileage = mileage,
+                            condition = condition,
+                            description = desc,
+                            photoBase64 = newCover ?: currentCar.photoBase64,
+                            photoCount = populated.size.coerceAtLeast(if (currentCar.photoBase64 != null) 1 else 0),
+                            gallerySlotKeys = populated.map { it.slotType.slotKey }
+                        )
+                        showEditListingDialog = false
+                    }
+                    onComplete(res.isSuccess)
+                }
+            },
+            onSave = { _, _, _, _, onComplete -> onComplete(true) }
         )
     }
 }

@@ -21,10 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -72,7 +74,8 @@ fun VehicleLocationMapCard(
     distanceMiles: Double,
     isSellerVerified: Boolean,
     onExpandMap: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenDirections: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isMapsKeyConfigured = remember {
@@ -239,20 +242,48 @@ fun VehicleLocationMapCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            FilledTonalButton(
-                onClick = onExpandMap,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("detail_expand_map_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.OpenInFull,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.detail_expand_map_cta))
+                FilledTonalButton(
+                    onClick = onExpandMap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("detail_expand_map_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.detail_expand_map_cta),
+                        maxLines = 1
+                    )
+                }
+                if (onOpenDirections != null) {
+                    Button(
+                        onClick = onOpenDirections,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("detail_directions_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Directions,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.directions_open_cta),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }
@@ -331,7 +362,8 @@ fun ExpandedVehicleMapDialog(
     onRadiusChange: (Int) -> Unit,
     onToggleLimitByRadius: (Boolean) -> Unit,
     onRecenterToMyLocation: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenDirections: (() -> Unit)? = null
 ) {
     val focusedLocationFilter = remember(car.latitude, car.longitude, car.city, locationFilter) {
         if (locationFilter.isLiveGps) {
@@ -384,6 +416,21 @@ fun ExpandedVehicleMapDialog(
                         }
                     },
                     actions = {
+                        if (onOpenDirections != null) {
+                            IconButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenDirections()
+                                },
+                                modifier = Modifier.testTag("expanded_map_directions_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Directions,
+                                    contentDescription = stringResource(R.string.directions_detail_cta),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = onRecenterToMyLocation,
                             modifier = Modifier.testTag("expanded_map_gps_button")

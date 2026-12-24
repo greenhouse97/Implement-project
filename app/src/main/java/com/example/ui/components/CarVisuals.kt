@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocalShipping
@@ -122,7 +123,15 @@ object ImageCompressUtils {
         return file to uri
     }
 
-    fun encodeUriToCompactBase64(context: Context, uri: Uri): String? {
+    fun encodeUriToGallerySlotBase64(context: Context, uri: Uri): String? =
+        encodeUriToCompactBase64(context, uri, maxBase64Length = 170_000, hardCapLength = 178_000)
+
+    fun encodeUriToCompactBase64(
+        context: Context,
+        uri: Uri,
+        maxBase64Length: Int = MAX_BASE64_LENGTH,
+        hardCapLength: Int = 200_000
+    ): String? {
         return try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use {
@@ -163,12 +172,12 @@ object ImageCompressUtils {
 
             var quality = 70
             var encoded: String? = null
-            while (quality >= 35) {
+            while (quality >= 25) {
                 val out = ByteArrayOutputStream()
                 resized.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 val candidate = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                if (candidate.length <= MAX_BASE64_LENGTH || quality == 35) {
-                    encoded = candidate.takeIf { it.length <= 200_000 }
+                if (candidate.length <= maxBase64Length || quality == 25) {
+                    encoded = candidate.takeIf { it.length <= hardCapLength }
                     break
                 }
                 quality -= 15
@@ -223,6 +232,16 @@ object ImageCompressUtils {
             }
             if (resized !== oriented) oriented.recycle()
             resized
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeBase64Bitmap(base64: String?): Bitmap? {
+        if (base64.isNullOrBlank()) return null
+        return try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (_: Exception) {
             null
         }
@@ -416,6 +435,38 @@ fun CarListingCard(
                             }
                         }
                     }
+                    val photoCount = listing.effectivePhotoCount()
+                    if (photoCount > 1) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(50.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .testTag("listing_card_photo_count_${listing.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Collections,
+                                    contentDescription = "$photoCount photos",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = "$photoCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         color = if (listing.status == "sold") {
                             MaterialTheme.colorScheme.error
@@ -543,6 +594,26 @@ fun CarListingCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (listing.isDealerListing()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            DealerStorefrontPill(
+                                dealerName = listing.effectiveDealerName(),
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val warranty = listing.dealerWarrantyLabel
+                            if (!warranty.isNullOrBlank()) {
+                                DealerWarrantyBadge(
+                                    warrantyText = warranty,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

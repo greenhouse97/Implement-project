@@ -81,19 +81,40 @@ import com.example.data.model.DealDeskEngine
 import com.example.data.model.DealDeskNegotiation
 import com.example.data.model.DealDeskStatus
 import com.example.data.model.DealOfferDraftInput
+import com.example.data.model.BulkPriceAdjustmentMode
+import com.example.data.model.BulkVehicleDraftRow
+import com.example.data.model.DealershipDirectoryEngine
+import com.example.data.model.DealershipProfile
+import com.example.data.model.DealershipWithStats
+import com.example.data.model.EditableGallerySlot
+import com.example.data.model.FavoritePriceStatus
+import com.example.data.model.GuidedPhotoSlotEngine
+import com.example.data.model.ListingPhotoSlot
+import com.example.data.model.ListingShareHelper
+import com.example.data.model.PlacesDealerSpot
+import com.example.data.model.SavedPriceDropEngine
+import com.example.data.model.TestDriveAppointment
+import com.example.data.model.TestDriveEngine
+import com.example.data.model.UnreadConversationEngine
 import com.example.data.repository.AuctionRepository
 import com.example.data.repository.ClosingRoomRepository
 import com.example.data.repository.DealDeskRepository
+import com.example.data.repository.DealershipRepository
 import com.example.data.repository.DriveSureInspectionRepository
 import com.example.data.repository.GigLeaseApplicationRepository
+import com.example.data.repository.GooglePlacesRepository
 import com.example.data.repository.ListingPerformanceRepository
 import com.example.data.repository.ListingRepository
+import com.example.data.repository.MarketplaceLocalPrefsStore
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
+import com.example.data.repository.PlacesDealerSearchResult
 import com.example.data.repository.ProfileRepository
 import com.example.data.repository.ReviewRepository
 import com.example.data.repository.SaleConfirmationRepository
 import com.example.data.repository.SellerTitlePrepRepository
+import com.example.data.repository.SupportRepository
+import com.example.data.repository.TestDriveRepository
 import com.example.data.repository.TransitInsuranceRepository
 import com.example.data.repository.VideoCallRepository
 import com.example.location.GeoUtils
@@ -138,6 +159,14 @@ sealed interface TrueCostSaveState {
     data class Error(val message: String) : TrueCostSaveState
 }
 
+sealed interface PlacesDealerSearchUiState {
+    data object Idle : PlacesDealerSearchUiState
+    data object Loading : PlacesDealerSearchUiState
+    data class Success(val spots: List<PlacesDealerSpot>) : PlacesDealerSearchUiState
+    data class KeyNotConfigured(val message: String) : PlacesDealerSearchUiState
+    data class Error(val message: String) : PlacesDealerSearchUiState
+}
+
 data class ExploreFilterState(
     val keyword: String = "",
     val bodyType: String = "All",
@@ -153,6 +182,7 @@ data class ExploreFilterState(
     val onlyGigZeroDown: Boolean = false,
     val gigPlatformFilter: String = "All",
     val onlyVerifiedSellers: Boolean = false,
+    val onlyDealers: Boolean = false,
     val targetMonthlyBudgetUsd: Long? = null,
     val sortOption: CarSortOption = CarSortOption.NEAREST
 ) {
@@ -170,6 +200,7 @@ data class ExploreFilterState(
         if (onlyGigZeroDown) count++
         if (gigPlatformFilter != "All") count++
         if (onlyVerifiedSellers) count++
+        if (onlyDealers) count++
         return count
     }
 
@@ -199,7 +230,7 @@ internal fun matchesExploreKeyword(car: CarListing, keyword: String): Boolean {
         car.color,
         car.description,
         car.vin
-    ).joinToString(" ") { it?.toString().orEmpty() }
+    ).joinToString(" ") { it.orEmpty() }
         .lowercase()
         .replace(Regex("[^a-z0-9]+"), " ")
 
@@ -237,6 +268,7 @@ internal fun matchesExploreFilters(
     val matchesVerified = !filter.onlyVerifiedSellers ||
         car.sellerVerified ||
         verifiedSellerIds.contains(car.sellerId)
+    val matchesDealer = !filter.onlyDealers || car.isDealerListing()
     val matchesKeyword = matchesExploreKeyword(car, filter.keyword)
     return matchesRadius &&
         matchesBody &&
@@ -251,6 +283,7 @@ internal fun matchesExploreFilters(
         matchesGigZeroDown &&
         matchesGigPlatform &&
         matchesVerified &&
+        matchesDealer &&
         matchesKeyword
 }
 
@@ -275,7 +308,12 @@ class MainViewModel(
     private val gigLeaseApplicationRepository: GigLeaseApplicationRepository? = null,
     private val inspectionRepository: DriveSureInspectionRepository? = null,
     private val listingPerformanceRepository: ListingPerformanceRepository? = null,
-    private val dealDeskRepository: DealDeskRepository? = null
+    private val dealDeskRepository: DealDeskRepository? = null,
+    private val supportRepository: SupportRepository? = null,
+    private val localPrefsStore: MarketplaceLocalPrefsStore? = null,
+    private val dealershipRepository: DealershipRepository? = null,
+    private val placesRepository: GooglePlacesRepository = GooglePlacesRepository(),
+    private val testDriveRepository: TestDriveRepository? = null
 ) : ViewModel() {
 
     private val _locationFilter = MutableStateFlow(LocationFilterState())
@@ -322,6 +360,24 @@ class MainViewModel(
     private val _gigWorkDrafts = MutableStateFlow<Map<String, GigAgreementDraft>>(emptyMap())
     val gigWorkDrafts: StateFlow<Map<String, GigAgreementDraft>> = _gigWorkDrafts.asStateFlow()
 
+    private val _readConversationTimestamps = MutableStateFlow(
+        localPrefsStore?.loadReadConversationTimestamps(currentUserId).orEmpty()
+    )
+    val readConversationTimestamps: StateFlow<Map<String, Long>> =
+        _readConversationTimestamps.asStateFlow()
+
+    private val _savedBaselinePrices = MutableStateFlow(
+        localPrefsStore?.loadSavedBaselinePrices(currentUserId).orEmpty()
+    )
+
+    private val _reportedListings = MutableStateFlow(
+        localPrefsStore?.loadReportedListings(currentUserId).orEmpty()
+    )
+    val reportedListings: StateFlow<Map<String, String>> = _reportedListings.asStateFlow()
+
+    private val _reportActionBusy = MutableStateFlow(false)
+    val reportActionBusy: StateFlow<Boolean> = _reportActionBusy.asStateFlow()
+
     val auctions: StateFlow<List<VehicleAuction>> = auctionRepository.auctions
         .catch { error ->
             unwrapFirestoreError(error, "auctions")
@@ -365,10 +421,18 @@ class MainViewModel(
         private val _extraCursor = MutableStateFlow<DocumentSnapshot?>(null)
         private val _extraHasMore = MutableStateFlow<Boolean?>(null)
         private val _isLoadingMore = MutableStateFlow(false)
+        private val _retryTick = MutableStateFlow(0)
 
-        val page1State: StateFlow<UiState<FirestorePage<T>>> = page1Source
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val page1State: StateFlow<UiState<FirestorePage<T>>> = _retryTick
+            .flatMapLatest { page1Source }
             .toUiState(fallbackError)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+        fun retry() {
+            resetExtra()
+            _retryTick.update { it + 1 }
+        }
 
         val itemsState: StateFlow<UiState<List<T>>> = combine(page1State, _extraItems) { p1, extra ->
             when (p1) {
@@ -493,6 +557,7 @@ class MainViewModel(
     val hasMoreActiveListings: StateFlow<Boolean> = activeListingsPaginator.hasMore
     val isLoadingMoreActiveListings: StateFlow<Boolean> = activeListingsPaginator.isLoadingMore
     fun loadMoreActiveListings() = activeListingsPaginator.loadMore()
+    fun retryActiveListings() = activeListingsPaginator.retry()
 
     private val myListingsPaginator = PaginatedCollectionState(
         key = { it.id },
@@ -517,6 +582,7 @@ class MainViewModel(
     val hasMoreFavorites: StateFlow<Boolean> = favoritesPaginator.hasMore
     val isLoadingMoreFavorites: StateFlow<Boolean> = favoritesPaginator.isLoadingMore
     fun loadMoreFavorites() = favoritesPaginator.loadMore()
+    fun retryFavorites() = favoritesPaginator.retry()
 
     private val historyPaginator = PaginatedCollectionState(
         key = { it.listingId },
@@ -529,11 +595,15 @@ class MainViewModel(
     val hasMoreHistory: StateFlow<Boolean> = historyPaginator.hasMore
     val isLoadingMoreHistory: StateFlow<Boolean> = historyPaginator.isLoadingMore
     fun loadMoreHistory() = historyPaginator.loadMore()
+    fun retryHistory() = historyPaginator.retry()
 
-    val savedSearchesState: StateFlow<UiState<List<SavedSearch>>> =
-        profileRepository.observeSavedSearches(currentUserId)
-            .toUiState("Failed to load saved searches")
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    private val _savedSearchesRetry = MutableStateFlow(0)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val savedSearchesState: StateFlow<UiState<List<SavedSearch>>> = _savedSearchesRetry
+        .flatMapLatest { profileRepository.observeSavedSearches(currentUserId) }
+        .toUiState("Failed to load saved searches")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+    fun retrySavedSearches() { _savedSearchesRetry.update { it + 1 } }
 
     val recentSearchesState: StateFlow<UiState<List<RecentSearch>>> =
         profileRepository.observeRecentSearches(currentUserId)
@@ -550,7 +620,38 @@ class MainViewModel(
     val conversationsState: StateFlow<UiState<List<Conversation>>> = conversationsPaginator.itemsState
     val hasMoreConversations: StateFlow<Boolean> = conversationsPaginator.hasMore
     val isLoadingMoreConversations: StateFlow<Boolean> = conversationsPaginator.isLoadingMore
+    val unreadConversationCount: StateFlow<Int> = combine(
+        conversationsState,
+        _readConversationTimestamps
+    ) { state, readMap ->
+        val list = (state as? UiState.Success)?.data.orEmpty()
+        UnreadConversationEngine.unreadCount(list, currentUserId, readMap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    val favoritePriceStatuses: StateFlow<Map<String, FavoritePriceStatus>> = combine(
+        favoritesState,
+        activeListingsState,
+        _savedBaselinePrices
+    ) { favsState, activeState, baselineMap ->
+        val favs = (favsState as? UiState.Success)?.data.orEmpty()
+        val active = (activeState as? UiState.Success)?.data.orEmpty()
+        SavedPriceDropEngine.evaluate(favs, active, baselineMap)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+
     fun loadMoreConversations() = conversationsPaginator.loadMore()
+    fun retryConversations() = conversationsPaginator.retry()
+
+    fun refreshAllPausedStreams() {
+        retryActiveListings()
+        myListingsPaginator.retry()
+        retryFavorites()
+        retryHistory()
+        retrySavedSearches()
+        retryConversations()
+        retryListingPerformance()
+        retryGigLeaseApplications()
+        retryDealerships()
+    }
 
     private val mySellerReviewsPaginator = PaginatedCollectionState(
         key = { it.id },
@@ -602,6 +703,62 @@ class MainViewModel(
         (videoCallRepository?.observeIncomingCalls(currentUserId) ?: flowOf(emptyList()))
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _dealershipsRetry = MutableStateFlow(0)
+    private val _dealershipSaveBusy = MutableStateFlow(false)
+    val dealershipSaveBusy: StateFlow<Boolean> = _dealershipSaveBusy.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val dealershipsState: StateFlow<UiState<List<DealershipProfile>>> = _dealershipsRetry
+        .flatMapLatest {
+            (dealershipRepository?.observeActiveDealerships(currentUserId) ?: flowOf(emptyList()))
+                .toUiState("Failed to load verified dealerships")
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val myDealership: StateFlow<DealershipProfile?> =
+        (dealershipRepository?.observeMyDealership(currentUserId) ?: flowOf(null))
+            .catch { error ->
+                unwrapFirestoreError(error, "observeMyDealership")
+                emit(null)
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    fun retryDealerships() {
+        _dealershipsRetry.update { it + 1 }
+    }
+
+    private val _bulkActionBusy = MutableStateFlow(false)
+    val bulkActionBusy: StateFlow<Boolean> = _bulkActionBusy.asStateFlow()
+
+    private val _testDriveActionBusy = MutableStateFlow(false)
+    val testDriveActionBusy: StateFlow<Boolean> = _testDriveActionBusy.asStateFlow()
+
+    val testDriveAppointmentsState: StateFlow<UiState<List<TestDriveAppointment>>> =
+        (testDriveRepository?.observeMyAppointments(currentUserId) ?: flowOf(emptyList()))
+            .toUiState("Failed to load test-drive appointments")
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val testDriveAppointments: StateFlow<List<TestDriveAppointment>> = testDriveAppointmentsState
+        .map { (it as? UiState.Success)?.data.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _listingGalleriesCache = MutableStateFlow<Map<String, List<ListingPhotoSlot>>>(emptyMap())
+    val listingGalleriesCache: StateFlow<Map<String, List<ListingPhotoSlot>>> =
+        _listingGalleriesCache.asStateFlow()
+
+    private val _dealerDirectoryQuery = MutableStateFlow("")
+    val dealerDirectoryQuery: StateFlow<String> = _dealerDirectoryQuery.asStateFlow()
+
+    private val _dealerVerifiedOnly = MutableStateFlow(false)
+    val dealerVerifiedOnly: StateFlow<Boolean> = _dealerVerifiedOnly.asStateFlow()
+
+    private val _dealerWarrantyOnly = MutableStateFlow(false)
+    val dealerWarrantyOnly: StateFlow<Boolean> = _dealerWarrantyOnly.asStateFlow()
+
+    private val _placesDealersState = MutableStateFlow<PlacesDealerSearchUiState>(PlacesDealerSearchUiState.Idle)
+    val placesDealersState: StateFlow<PlacesDealerSearchUiState> = _placesDealersState.asStateFlow()
+    private var placesDealerJob: Job? = null
 
     val verifiedSellerIds: StateFlow<Set<String>> = combine(
         userProfile,
@@ -1265,6 +1422,45 @@ class MainViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
+    private val dealerDirectoryFiltersFlow = combine(
+        _dealerDirectoryQuery,
+        _locationFilter,
+        _dealerVerifiedOnly,
+        _dealerWarrantyOnly
+    ) { query, loc, verifiedOnly, warrantyOnly ->
+        Triple(query, loc, verifiedOnly to warrantyOnly)
+    }
+
+    val filteredDealerships: StateFlow<UiState<List<DealershipWithStats>>> = combine(
+        dealershipsState,
+        activeListingsState,
+        sellerRatingsMap,
+        verifiedSellerIds,
+        dealerDirectoryFiltersFlow
+    ) { dealersUi, activeUi, ratingsMap, verifiedIds, filterTuple ->
+        when (dealersUi) {
+            is UiState.Loading -> UiState.Loading
+            is UiState.Error -> dealersUi
+            is UiState.Success -> {
+                val activeList = (activeUi as? UiState.Success)?.data.orEmpty()
+                val (query, loc, flags) = filterTuple
+                UiState.Success(
+                    DealershipDirectoryEngine.filterAndRankDealerships(
+                        dealerships = dealersUi.data,
+                        activeListings = activeList,
+                        sellerRatingsMap = ratingsMap,
+                        verifiedSellerIds = verifiedIds,
+                        searchQuery = query,
+                        userLat = loc.latitude,
+                        userLng = loc.longitude,
+                        onlyVerified = flags.first,
+                        onlyWithWarranty = flags.second
+                    )
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
     init {
         Firebase.auth.currentUser?.let { user ->
             viewModelScope.launch {
@@ -1303,6 +1499,25 @@ class MainViewModel(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            favoritesState.collect { favsState ->
+                if (favsState is UiState.Success) {
+                    val current = _savedBaselinePrices.value.toMutableMap()
+                    var changed = false
+                    favsState.data.forEach { fav ->
+                        if (fav.listingId.isNotBlank() && !current.containsKey(fav.listingId)) {
+                            current[fav.listingId] = fav.price
+                            changed = true
+                        }
+                    }
+                    if (changed) {
+                        _savedBaselinePrices.value = current
+                        localPrefsStore?.saveSavedBaselinePrices(currentUserId, current)
                     }
                 }
             }
@@ -1572,6 +1787,125 @@ class MainViewModel(
         }
     }
 
+    fun toggleOnlyDealersExploreFilter() {
+        _exploreFilter.update { current ->
+            current.copy(onlyDealers = !current.onlyDealers)
+        }
+    }
+
+    fun updateDealerDirectoryQuery(query: String) {
+        _dealerDirectoryQuery.value = query
+    }
+
+    fun toggleDealerVerifiedFilter() {
+        _dealerVerifiedOnly.value = !_dealerVerifiedOnly.value
+    }
+
+    fun toggleDealerWarrantyFilter() {
+        _dealerWarrantyOnly.value = !_dealerWarrantyOnly.value
+    }
+
+    fun searchNearbyGoogleDealerships(queryOverride: String? = null) {
+        val loc = _locationFilter.value
+        val query = (queryOverride ?: _dealerDirectoryQuery.value).trim()
+        placesDealerJob?.cancel()
+        placesDealerJob = viewModelScope.launch {
+            _placesDealersState.value = PlacesDealerSearchUiState.Loading
+            _placesDealersState.value = when (
+                val res = placesRepository.searchNearbyDealerships(
+                    query = query,
+                    nearLat = loc.latitude,
+                    nearLng = loc.longitude,
+                    cityLabel = loc.cityLabel
+                )
+            ) {
+                is PlacesDealerSearchResult.Success -> PlacesDealerSearchUiState.Success(res.spots)
+                is PlacesDealerSearchResult.KeyNotConfigured ->
+                    PlacesDealerSearchUiState.KeyNotConfigured(res.message)
+                is PlacesDealerSearchResult.Error ->
+                    PlacesDealerSearchUiState.Error(res.message)
+            }
+        }
+    }
+
+    fun saveMyDealershipProfile(
+        name: String,
+        city: String,
+        streetAddress: String,
+        phone: String?,
+        hoursLabel: String,
+        warrantySummary: String,
+        warrantyMonths: Int,
+        specialtyMakes: List<String>,
+        description: String,
+        active: Boolean,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val repo = dealershipRepository
+        if (repo == null) {
+            _actionMessage.value = "Dealership storefront storage is unavailable."
+            onDone(false)
+            return
+        }
+        val loc = _locationFilter.value
+        val existing = myDealership.value
+        val profile = DealershipProfile(
+            id = currentUserId,
+            dealerId = currentUserId,
+            ownerUid = currentUserId,
+            name = name,
+            city = city.ifBlank { loc.cityLabel },
+            streetAddress = streetAddress,
+            latitude = existing?.latitude ?: loc.latitude,
+            longitude = existing?.longitude ?: loc.longitude,
+            phone = phone,
+            hoursLabel = hoursLabel,
+            warrantySummary = warrantySummary,
+            warrantyMonths = warrantyMonths,
+            specialtyMakes = specialtyMakes,
+            description = description,
+            verifiedDealer = isCurrentUserVerified.value,
+            active = active
+        )
+        viewModelScope.launch {
+            _dealershipSaveBusy.value = true
+            val result = repo.saveDealershipProfile(
+                profile = profile,
+                verifiedDealer = isCurrentUserVerified.value
+            )
+            _dealershipSaveBusy.value = false
+            if (result.isSuccess) {
+                _actionMessage.value = if (active) {
+                    "Dealership storefront saved & active in directory!"
+                } else {
+                    "Dealership storefront saved (currently paused)."
+                }
+                onDone(true)
+            } else {
+                _actionMessage.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Could not save dealership storefront."
+                onDone(false)
+            }
+        }
+    }
+
+    fun deactivateMyDealership(onDone: (Boolean) -> Unit = {}) {
+        val repo = dealershipRepository ?: return onDone(false)
+        viewModelScope.launch {
+            _dealershipSaveBusy.value = true
+            val result = repo.deactivateDealership(currentUserId)
+            _dealershipSaveBusy.value = false
+            if (result.isSuccess) {
+                _actionMessage.value = "Dealership storefront paused from public directory."
+                onDone(true)
+            } else {
+                _actionMessage.value = result.exceptionOrNull()?.localizedMessage
+                    ?: "Could not pause dealership storefront."
+                onDone(false)
+            }
+        }
+    }
+
     fun toggleCompareListing(listingId: String) {
         val cleanId = listingId.trim()
         if (cleanId.isEmpty()) return
@@ -1629,6 +1963,14 @@ class MainViewModel(
             if (result.isFailure) {
                 _actionMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Failed to update favorite."
             } else {
+                val updatedBaselines = _savedBaselinePrices.value.toMutableMap()
+                if (isFav) {
+                    updatedBaselines.remove(listing.id)
+                } else if (listing.id.isNotBlank()) {
+                    updatedBaselines[listing.id] = listing.price
+                }
+                _savedBaselinePrices.value = updatedBaselines
+                localPrefsStore?.saveSavedBaselinePrices(currentUserId, updatedBaselines)
                 _actionMessage.value = if (isFav) "Removed from favorites" else "Saved to favorites"
             }
         }
@@ -1639,7 +1981,77 @@ class MainViewModel(
             val result = profileRepository.removeFavorite(currentUserId, listingId)
             if (result.isFailure) {
                 _actionMessage.value = "Unable to remove favorite."
+            } else {
+                val updatedBaselines = _savedBaselinePrices.value - listingId
+                _savedBaselinePrices.value = updatedBaselines
+                localPrefsStore?.saveSavedBaselinePrices(currentUserId, updatedBaselines)
             }
+        }
+    }
+
+    fun markConversationRead(conversationId: String, updatedAt: Timestamp? = null) {
+        if (conversationId.isBlank()) return
+        val convTs = updatedAt?.toDate()?.time ?: 0L
+        val targetTs = maxOf(System.currentTimeMillis(), convTs + 1L)
+        val existing = _readConversationTimestamps.value[conversationId] ?: 0L
+        if (targetTs <= existing) return
+        val next = _readConversationTimestamps.value + (conversationId to targetTs)
+        _readConversationTimestamps.value = next
+        localPrefsStore?.saveReadConversationTimestamps(currentUserId, next)
+    }
+
+    fun markAllConversationsRead() {
+        val list = (conversationsState.value as? UiState.Success)?.data.orEmpty()
+        if (list.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val next = _readConversationTimestamps.value.toMutableMap()
+        list.forEach { conv ->
+            if (conv.id.isNotBlank()) {
+                val convTs = UnreadConversationEngine.conversationTimestampMs(conv)
+                next[conv.id] = maxOf(next[conv.id] ?: 0L, convTs + 1L, now)
+            }
+        }
+        _readConversationTimestamps.value = next
+        localPrefsStore?.saveReadConversationTimestamps(currentUserId, next)
+        _actionMessage.value = "All messages marked as read"
+    }
+
+    fun submitListingReport(
+        listing: CarListing,
+        reason: String,
+        details: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (_reportActionBusy.value) return
+        val cleanReason = reason.trim()
+        if (cleanReason.isEmpty()) {
+            val err = IllegalArgumentException("Select a report reason first.")
+            onResult(Result.failure(err))
+            return
+        }
+        _reportActionBusy.value = true
+        viewModelScope.launch {
+            val repo = supportRepository
+            val reportText = ListingShareHelper.buildSupportReportText(listing, cleanReason, details)
+            val result = if (repo != null) {
+                repo.addSupportMessage(
+                    role = "user",
+                    text = reportText,
+                    topic = "Listing Report"
+                )
+            } else {
+                Result.success(Unit)
+            }
+            _reportActionBusy.value = false
+            result.onSuccess {
+                val next = _reportedListings.value + (listing.id to cleanReason)
+                _reportedListings.value = next
+                localPrefsStore?.saveReportedListings(currentUserId, next)
+                _actionMessage.value = "Listing report logged with Local Lemon Car Safety."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not submit listing report."
+            }
+            onResult(result)
         }
     }
 
@@ -1882,6 +2294,7 @@ class MainViewModel(
         description: String,
         imageKey: String,
         photoBase64: String?,
+        gallerySlots: List<EditableGallerySlot> = emptyList(),
         vin: String? = null,
         acceptedPaymentMethods: List<String> = MarketplaceConstants.DEFAULT_PAYMENT_METHODS,
         installmentCadences: List<String> = emptyList(),
@@ -1890,9 +2303,12 @@ class MainViewModel(
         gigPlatforms: List<String> = emptyList(),
         allowRentToOwnZeroDown: Boolean = false,
         pendingTitlePrep: SellerTitlePrep? = null,
+        listAsDealership: Boolean = false,
         onResult: (Result<String>) -> Unit
     ) {
-        val sellerName = userProfile.value?.displayName?.takeIf { it.isNotBlank() }
+        val dealer = myDealership.value?.takeIf { listAsDealership && it.active }
+        val sellerName = dealer?.name?.takeIf { it.isNotBlank() }
+            ?: userProfile.value?.displayName?.takeIf { it.isNotBlank() }
             ?: Firebase.auth.currentUser?.displayName
             ?: "Local Lemon Car Seller"
         val normalizedPrep = pendingTitlePrep?.let {
@@ -1926,6 +2342,7 @@ class MainViewModel(
                 description = description,
                 imageKey = imageKey,
                 photoBase64 = photoBase64,
+                gallerySlots = gallerySlots,
                 vin = vin,
                 acceptedPaymentMethods = acceptedPaymentMethods,
                 installmentCadences = installmentCadences,
@@ -1939,11 +2356,21 @@ class MainViewModel(
                 titlePrepTotalCount = normalizedPrep?.totalCount,
                 titlePrepJurisdiction = normalizedPrep?.jurisdictionLabel(),
                 sellerVerified = isCurrentUserVerified.value,
-                pendingTitlePrep = normalizedPrep
+                pendingTitlePrep = normalizedPrep,
+                sellerType = if (dealer != null) "DEALER" else "PRIVATE",
+                dealerId = dealer?.let { currentUserId },
+                dealerName = dealer?.name,
+                dealerWarrantyLabel = dealer?.warrantySummary?.takeIf { it.isNotBlank() }
             )
             if (result.isSuccess) {
+                val createdId = result.getOrNull()
+                if (!createdId.isNullOrBlank() && gallerySlots.isNotEmpty()) {
+                    loadListingGallery(createdId, forceRefresh = true)
+                }
                 _actionMessage.value = if (normalizedPrep != null) {
                     "Car listing & MSO title checklist published!"
+                } else if (dealer != null) {
+                    "Dealership listing published under ${dealer.name}!"
                 } else {
                     "Car listing published!"
                 }
@@ -2290,6 +2717,53 @@ class MainViewModel(
             } else {
                 _actionMessage.value = result.exceptionOrNull()?.localizedMessage
                     ?: "Could not share registration prep to chat"
+            }
+            onDone(result)
+        }
+    }
+
+    fun shareMeetupPinToChat(
+        listing: CarListing,
+        zone: com.example.data.model.SafeExchangeZone,
+        route: com.example.data.model.MeetupRouteResult?,
+        existingConversation: Conversation?,
+        onDone: (Result<Unit>) -> Unit = {}
+    ) {
+        val vehicleName = if (listing.year > 0L && !listing.title.startsWith(listing.year.toString())) {
+            "${listing.year} ${listing.title}".trim()
+        } else {
+            listing.title
+        }
+        val pinMessage = com.example.data.model.MeetupNavigationEngine.buildSharePinMessage(
+            vehicleTitle = vehicleName,
+            zone = zone,
+            route = route
+        )
+        viewModelScope.launch {
+            val senderName = userProfile.value?.displayName?.takeIf { it.isNotBlank() }
+                ?: Firebase.auth.currentUser?.displayName
+                ?: "Buyer"
+            val result = if (existingConversation != null) {
+                messagingRepository.sendMessage(
+                    conversationId = existingConversation.id,
+                    senderName = senderName,
+                    participantIds = existingConversation.participantIds,
+                    text = pinMessage
+                )
+            } else {
+                messagingRepository.startOrSendInquiry(
+                    listing = listing,
+                    buyerName = senderName,
+                    initialMessage = pinMessage
+                ).map { Unit }
+            }
+            if (result.isSuccess) {
+                _actionMessage.value = "Meetup pin shared in chat!"
+            } else {
+                _actionMessage.value = com.example.util.ErrorMessageMapper.toUserMessage(
+                    result.exceptionOrNull(),
+                    "Could not share meetup pin to chat. Please try again."
+                )
             }
             onDone(result)
         }
@@ -2822,6 +3296,7 @@ class MainViewModel(
         mileage: Long,
         condition: String,
         description: String,
+        updatedGallerySlots: List<EditableGallerySlot>? = null,
         onDone: (Result<Unit>) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -2830,8 +3305,12 @@ class MainViewModel(
                 price = price,
                 mileage = mileage,
                 condition = condition,
-                description = description
+                description = description,
+                updatedGallerySlots = updatedGallerySlots
             )
+            if (result.isSuccess && updatedGallerySlots != null) {
+                loadListingGallery(listingId, forceRefresh = true)
+            }
             _actionMessage.value = if (result.isSuccess) {
                 "Listing updated!"
             } else {
@@ -3624,6 +4103,251 @@ class MainViewModel(
             _closingRoomBusy.value = false
             _actionMessage.value = "Closing Room ${savedRoom.roomCode} synced with Deal Desk v${deal.currentVersionNumber}!"
             onRoomReady(savedRoom)
+        }
+    }
+
+    // --- Listing Multi-Photo Gallery, Dealer Portal Bulk Operations & Synced Test-Drive Appointments ---
+
+    fun loadListingGallery(listingId: String, forceRefresh: Boolean = false) {
+        if (listingId.isBlank()) return
+        if (!forceRefresh && _listingGalleriesCache.value.containsKey(listingId)) return
+        viewModelScope.launch {
+            listingRepository.getListingGallery(listingId).onSuccess { slots ->
+                _listingGalleriesCache.update { current ->
+                    current + (listingId to slots)
+                }
+            }
+        }
+    }
+
+    suspend fun loadListingGalleryForEditor(
+        listingId: String,
+        coverPhotoBase64: String?
+    ): List<EditableGallerySlot> {
+        val slots = listingRepository.getListingGallery(listingId).getOrElse {
+            _listingGalleriesCache.value[listingId].orEmpty()
+        }
+        _listingGalleriesCache.update { current -> current + (listingId to slots) }
+        return GuidedPhotoSlotEngine.initialEditableSlots(
+            coverPhotoBase64 = coverPhotoBase64,
+            existingSubcollectionSlots = slots
+        )
+    }
+
+    fun bulkCreateDealerListings(
+        rows: List<BulkVehicleDraftRow>,
+        onComplete: (Result<List<String>>) -> Unit = {}
+    ) {
+        val dealer = myDealership.value
+        val sellerName = dealer?.name?.takeIf { it.isNotBlank() } ?: currentUserDisplayName()
+        val loc = locationFilter.value
+        viewModelScope.launch {
+            _bulkActionBusy.value = true
+            val result = listingRepository.bulkCreateDealerListings(
+                sellerName = sellerName,
+                dealerProfile = dealer,
+                rows = rows,
+                latitude = loc.latitude,
+                longitude = loc.longitude,
+                sellerVerified = isCurrentUserVerified.value
+            )
+            _bulkActionBusy.value = false
+            result.onSuccess { created ->
+                _actionMessage.value = "Published ${created.size} vehicle(s) to your lot!"
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Failed to publish bulk inventory."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun batchUpdateDealerListings(
+        listings: List<CarListing>,
+        priceMode: BulkPriceAdjustmentMode? = null,
+        priceValue: Long? = null,
+        linkToDealership: Boolean = false,
+        applyWarrantyLabel: String? = null,
+        clearWarrantyLabel: Boolean = false,
+        markSold: Boolean = false,
+        onComplete: (Result<Int>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _bulkActionBusy.value = true
+            val result = listingRepository.batchUpdateDealerListings(
+                listings = listings,
+                priceMode = priceMode,
+                priceValue = priceValue,
+                dealerProfile = myDealership.value,
+                linkToDealership = linkToDealership,
+                applyWarrantyLabel = applyWarrantyLabel,
+                clearWarrantyLabel = clearWarrantyLabel,
+                markSold = markSold
+            )
+            _bulkActionBusy.value = false
+            result.onSuccess { count ->
+                _actionMessage.value = if (markSold) {
+                    "Marked $count vehicle(s) as sold."
+                } else {
+                    "Updated $count vehicle(s) in batch."
+                }
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Batch update failed."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun proposeOrReRequestTestDrive(
+        listing: CarListing,
+        scheduledDateLabel: String,
+        timeWindowLabel: String,
+        meetupLocation: String,
+        buyerNote: String,
+        hasTradeIn: Boolean,
+        tradeInSummary: String?,
+        existingAppointment: TestDriveAppointment? = null,
+        onComplete: (Result<String>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: run {
+            val err = IllegalStateException("Test-drive scheduling is unavailable right now.")
+            _actionMessage.value = err.message
+            onComplete(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.proposeOrReRequestAppointment(
+                listingId = listing.id,
+                vehicleTitle = listing.title,
+                listingPrice = listing.price,
+                dealerId = listing.dealerId,
+                dealerName = listing.dealerName,
+                buyerName = existingAppointment?.buyerName ?: currentUserDisplayName(),
+                sellerId = listing.sellerId,
+                sellerName = listing.sellerName,
+                scheduledDateLabel = scheduledDateLabel,
+                timeWindowLabel = timeWindowLabel,
+                meetupLocation = meetupLocation,
+                buyerNote = buyerNote,
+                hasTradeIn = hasTradeIn,
+                tradeInSummary = tradeInSummary,
+                existingAppointment = existingAppointment
+            )
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = if (existingAppointment == null) {
+                    "Test-drive request sent & synced to chat!"
+                } else {
+                    "New test-drive time proposed!"
+                }
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not schedule test drive."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun rescheduleTestDrive(
+        appointment: TestDriveAppointment,
+        scheduledDateLabel: String,
+        timeWindowLabel: String,
+        meetupLocation: String,
+        responseNote: String,
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: return
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.rescheduleAppointment(
+                appointment = appointment,
+                scheduledDateLabel = scheduledDateLabel,
+                timeWindowLabel = timeWindowLabel,
+                meetupLocation = meetupLocation,
+                responseNote = responseNote
+            )
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = "Proposed new appointment time."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not propose new time."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun confirmTestDrive(
+        appointment: TestDriveAppointment,
+        responseNote: String = "Confirmed — see you at the showroom!",
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: return
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.confirmAppointment(appointment, responseNote)
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = "Test drive confirmed! Add it to your calendar."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not confirm test drive."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun declineTestDrive(
+        appointment: TestDriveAppointment,
+        responseNote: String = "Slot unavailable — please propose another time.",
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: return
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.declineAppointment(appointment, responseNote)
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = "Appointment declined."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not decline appointment."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun cancelTestDrive(
+        appointment: TestDriveAppointment,
+        responseNote: String = "Cancelled by buyer.",
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: return
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.cancelAppointment(appointment, responseNote)
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = "Test-drive appointment cancelled."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not cancel appointment."
+            }
+            onComplete(result)
+        }
+    }
+
+    fun completeTestDrive(
+        appointment: TestDriveAppointment,
+        responseNote: String = "Test drive completed.",
+        onComplete: (Result<Unit>) -> Unit = {}
+    ) {
+        val repo = testDriveRepository ?: return
+        viewModelScope.launch {
+            _testDriveActionBusy.value = true
+            val result = repo.completeAppointment(appointment, responseNote)
+            _testDriveActionBusy.value = false
+            result.onSuccess {
+                _actionMessage.value = "Marked test drive as completed."
+            }.onFailure { err ->
+                _actionMessage.value = err.localizedMessage ?: "Could not update appointment."
+            }
+            onComplete(result)
         }
     }
 

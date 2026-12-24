@@ -487,6 +487,8 @@ data class CarListing(
     val description: String = "",
     val imageKey: String = "sedan",
     val photoBase64: String? = null,
+    val photoCount: Int = 0,
+    val gallerySlotKeys: List<String> = emptyList(),
     val vin: String? = null,
     val acceptedPaymentMethods: List<String> = emptyList(),
     val installmentCadences: List<String> = emptyList(),
@@ -499,10 +501,30 @@ data class CarListing(
     val titlePrepVerifiedCount: Int? = null,
     val titlePrepTotalCount: Int? = null,
     val titlePrepJurisdiction: String? = null,
+    val sellerType: String? = null,
+    val dealerId: String? = null,
+    val dealerName: String? = null,
+    val dealerWarrantyLabel: String? = null,
     val status: String = "active",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    fun effectivePhotoCount(): Int {
+        val baseCount = if (!photoBase64.isNullOrBlank()) 1 else 0
+        return maxOf(photoCount, maxOf(gallerySlotKeys.size, baseCount)).coerceIn(0, 6)
+    }
+
+    fun isDealerListing(): Boolean =
+        sellerType.equals("DEALER", ignoreCase = true) || !dealerId.isNullOrBlank()
+
+    fun effectiveDealerId(): String? =
+        dealerId?.takeIf { it.isNotBlank() }
+            ?: sellerId.takeIf { isDealerListing() && it.isNotBlank() }
+
+    fun effectiveDealerName(): String =
+        dealerName?.takeIf { it.isNotBlank() }
+            ?: sellerName.ifBlank { "Local Dealership" }
+
     fun effectivePaymentMethods(): List<String> =
         acceptedPaymentMethods.ifEmpty { MarketplaceConstants.DEFAULT_PAYMENT_METHODS }
 

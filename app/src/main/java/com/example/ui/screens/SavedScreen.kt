@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -57,17 +58,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.model.FavoritePriceStatus
 import com.example.data.model.UiState
 import com.example.location.GeoUtils
 import com.example.ui.components.CarPhoto
 import com.example.ui.components.BrandLogoBadge
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.Formatters
+import com.example.ui.components.InlineErrorRetryBanner
 import com.example.ui.components.LoadMoreActionButton
 import com.example.ui.components.SavedSearchAlertDialog
 import com.example.ui.viewmodel.MainViewModel
@@ -90,6 +94,7 @@ fun SavedScreen(
     val savedSearchesState by viewModel.savedSearchesState.collectAsStateWithLifecycle()
     val locationFilter by viewModel.locationFilter.collectAsStateWithLifecycle()
     val exploreFilter by viewModel.exploreFilter.collectAsStateWithLifecycle()
+    val favoritePriceStatuses by viewModel.favoritePriceStatuses.collectAsStateWithLifecycle()
 
     val listingPhotoLookup = remember(activeListingsState) {
         (activeListingsState as? UiState.Success)?.data.orEmpty()
@@ -160,10 +165,11 @@ fun SavedScreen(
                 0 -> {
                     when (val state = favoritesState) {
                         is UiState.Loading -> LoadingBox()
-                        is UiState.Error -> EmptyStateCard(
-                            icon = Icons.Outlined.FavoriteBorder,
+                        is UiState.Error -> InlineErrorRetryBanner(
                             title = "Could not load favorites",
-                            subtitle = state.message
+                            message = state.message,
+                            onRetry = { viewModel.retryFavorites() },
+                            testTag = "saved_favorites_error_banner"
                         )
                         is UiState.Success -> {
                             if (state.data.isEmpty()) {
@@ -173,6 +179,43 @@ fun SavedScreen(
                                     subtitle = "Tap the heart icon on any car listing in Explore to bookmark it here."
                                 )
                             } else {
+                                val priceDropCount = remember(state.data, favoritePriceStatuses) {
+                                    state.data.count { favoritePriceStatuses[it.listingId]?.hasPriceDrop == true }
+                                }
+                                if (priceDropCount > 0) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        shape = MaterialTheme.shapes.medium,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("saved_price_drops_summary_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = stringResource(R.string.saved_price_drops_banner_title, priceDropCount),
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.saved_price_drops_banner_subtitle),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                                 LazyColumn(
                                     contentPadding = PaddingValues(bottom = 24.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -184,12 +227,15 @@ fun SavedScreen(
                                             fav.latitude,
                                             fav.longitude
                                         )
+                                        val priceStatus = favoritePriceStatuses[fav.listingId]
                                         SavedCarRowCard(
+                                            listingId = fav.listingId,
                                             title = fav.title,
-                                            price = fav.price,
+                                            price = priceStatus?.livePriceUsd ?: fav.price,
                                             subtitle = "${Formatters.mileage(fav.mileage)} · ${fav.city} (${Formatters.distance(dist)})",
                                             imageKey = fav.imageKey,
                                             photoBase64 = fav.photoBase64 ?: listingPhotoLookup[fav.listingId],
+                                            priceStatus = priceStatus,
                                             onClick = { onOpenListing(fav.listingId) },
                                             trailingAction = {
                                                 IconButton(
@@ -224,10 +270,11 @@ fun SavedScreen(
                 1 -> {
                     when (val state = historyState) {
                         is UiState.Loading -> LoadingBox()
-                        is UiState.Error -> EmptyStateCard(
-                            icon = Icons.Outlined.History,
+                        is UiState.Error -> InlineErrorRetryBanner(
                             title = "Could not load browsing history",
-                            subtitle = state.message
+                            message = state.message,
+                            onRetry = { viewModel.retryHistory() },
+                            testTag = "saved_history_error_banner"
                         )
                         is UiState.Success -> {
                             if (state.data.isEmpty()) {
@@ -259,6 +306,7 @@ fun SavedScreen(
                                 ) {
                                     items(state.data, key = { it.listingId }) { entry ->
                                         SavedCarRowCard(
+                                            listingId = entry.listingId,
                                             title = entry.title,
                                             price = entry.price,
                                             subtitle = "Viewed ${Formatters.relativeTime(entry.viewedAt)} · ${entry.city}",
@@ -343,10 +391,11 @@ fun SavedScreen(
 
                     when (val state = savedSearchesState) {
                         is UiState.Loading -> LoadingBox()
-                        is UiState.Error -> EmptyStateCard(
-                            icon = Icons.Outlined.NotificationsActive,
+                        is UiState.Error -> InlineErrorRetryBanner(
                             title = "Could not load saved searches",
-                            subtitle = state.message
+                            message = state.message,
+                            onRetry = { viewModel.retrySavedSearches() },
+                            testTag = "saved_searches_error_banner"
                         )
                         is UiState.Success -> {
                             if (state.data.isEmpty()) {
@@ -490,13 +539,15 @@ fun SavedScreen(
 }
 
 @Composable
-private fun SavedCarRowCard(
+fun SavedCarRowCard(
+    listingId: String = "",
     title: String,
     price: Long,
     subtitle: String,
     imageKey: String,
     photoBase64: String?,
     onClick: () -> Unit,
+    priceStatus: FavoritePriceStatus? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     Surface(
@@ -524,11 +575,71 @@ private fun SavedCarRowCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = Formatters.price(price),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = Formatters.price(price),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (priceStatus?.hasPriceDrop == true) {
+                        Text(
+                            text = "Was ${Formatters.price(priceStatus.baselinePriceUsd)}",
+                            style = MaterialTheme.typography.bodySmall.copy(textDecoration = TextDecoration.LineThrough),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (priceStatus?.hasPriceDrop == true || priceStatus?.isSold == true) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (priceStatus.hasPriceDrop) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.testTag("saved_price_drop_badge_$listingId")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.TrendingDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.saved_price_drop_badge,
+                                            Formatters.price(priceStatus.dropUsd)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        if (priceStatus.isSold) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.testTag("saved_sold_badge_$listingId")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.saved_sold_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,

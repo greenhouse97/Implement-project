@@ -156,6 +156,11 @@ service cloud.firestore {
              data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
              data.imageKey is string && data.imageKey.size() >= 1 && data.imageKey.size() <= 40 &&
              (!('photoBase64' in data) || data.photoBase64 == null || (data.photoBase64 is string && data.photoBase64.size() <= 200000)) &&
+             (!('photoCount' in data) || data.photoCount == null || (data.photoCount is int && data.photoCount >= 0 && data.photoCount <= 6)) &&
+             (!('gallerySlotKeys' in data) ||
+              (data.gallerySlotKeys is list &&
+               data.gallerySlotKeys.size() <= 6 &&
+               data.gallerySlotKeys.hasOnly(['COVER_FRONT', 'REAR_SIDE', 'INTERIOR_CABIN', 'ODOMETER_DASH', 'VIN_ENGINE', 'EXTRA_1']))) &&
              (!('vin' in data) || data.vin == null || (data.vin is string && data.vin.matches('^[A-HJ-NPR-Z0-9]{17}$'))) &&
              (!('acceptedPaymentMethods' in data) ||
               (data.acceptedPaymentMethods is list &&
@@ -178,6 +183,10 @@ service cloud.firestore {
              (!('titlePrepVerifiedCount' in data) || data.titlePrepVerifiedCount == null || (data.titlePrepVerifiedCount is int && data.titlePrepVerifiedCount >= 0 && data.titlePrepVerifiedCount <= 20)) &&
              (!('titlePrepTotalCount' in data) || data.titlePrepTotalCount == null || (data.titlePrepTotalCount is int && data.titlePrepTotalCount >= 1 && data.titlePrepTotalCount <= 20)) &&
              (!('titlePrepJurisdiction' in data) || data.titlePrepJurisdiction == null || (data.titlePrepJurisdiction is string && data.titlePrepJurisdiction.size() <= 120)) &&
+             (!('sellerType' in data) || data.sellerType == null || data.sellerType in ['PRIVATE', 'DEALER']) &&
+             (!('dealerId' in data) || data.dealerId == null || (isValidId(data.dealerId) && data.dealerId == data.sellerId)) &&
+             (!('dealerName' in data) || data.dealerName == null || (data.dealerName is string && data.dealerName.size() <= 80)) &&
+             (!('dealerWarrantyLabel' in data) || data.dealerWarrantyLabel == null || (data.dealerWarrantyLabel is string && data.dealerWarrantyLabel.size() <= 120)) &&
              data.status in ['active', 'sold'] &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -944,10 +953,12 @@ service cloud.firestore {
                          'price', 'mileage', 'bodyType', 'fuelType', 'transmission',
                          'drivetrain', 'mpgCombined', 'condition', 'color', 'city',
                          'latitude', 'longitude', 'description', 'imageKey', 'photoBase64',
+                         'photoCount', 'gallerySlotKeys',
                          'vin', 'acceptedPaymentMethods', 'installmentCadences',
                          'allowZeroDepositPlan', 'gigWorkEligible', 'gigPlatforms',
                          'allowRentToOwnZeroDown', 'firstTimeMsoTitle', 'titlePrepStatus',
                          'titlePrepVerifiedCount', 'titlePrepTotalCount', 'titlePrepJurisdiction',
+                         'sellerType', 'dealerId', 'dealerName', 'dealerWarrantyLabel',
                          'status', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidCarListing(incoming());
@@ -967,10 +978,12 @@ service cloud.firestore {
                             'mileage', 'bodyType', 'fuelType', 'transmission',
                             'drivetrain', 'mpgCombined', 'condition', 'color', 'city',
                             'latitude', 'longitude', 'description', 'imageKey', 'photoBase64',
+                            'photoCount', 'gallerySlotKeys',
                             'vin', 'acceptedPaymentMethods', 'installmentCadences',
                             'allowZeroDepositPlan', 'gigWorkEligible', 'gigPlatforms',
                             'allowRentToOwnZeroDown', 'firstTimeMsoTitle', 'titlePrepStatus',
                             'titlePrepVerifiedCount', 'titlePrepTotalCount', 'titlePrepJurisdiction',
+                            'sellerType', 'dealerId', 'dealerName', 'dealerWarrantyLabel',
                             'updatedAt'
                           ])) ||
                          // Action 2: Seller marks listing as sold (terminal state)
@@ -1057,6 +1070,65 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidId(listingId) &&
                          isValidId(recordId) &&
+                         existing().sellerId == request.auth.uid;
+      }
+
+      // 2b. Guided Listing Gallery Photo Slots (up to 6 compressed thumbnails per listing)
+      match /gallery/{slotId} {
+        function isValidSlotKey(key) {
+          return key in ['COVER_FRONT', 'REAR_SIDE', 'INTERIOR_CABIN', 'ODOMETER_DASH', 'VIN_ENGINE', 'EXTRA_1'];
+        }
+
+        function isValidGallerySlot(data, targetListingId, targetSlotId) {
+          return data.slotId is string && data.slotId == targetSlotId &&
+                 isValidSlotKey(data.slotId) &&
+                 data.listingId is string && data.listingId == targetListingId &&
+                 isValidId(data.sellerId) &&
+                 data.slotKey is string && data.slotKey == targetSlotId &&
+                 data.slotLabel is string && data.slotLabel.size() >= 1 && data.slotLabel.size() <= 40 &&
+                 data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 5 &&
+                 data.photoBase64 is string && data.photoBase64.size() >= 1 && data.photoBase64.size() <= 180000 &&
+                 isValidTimestamp(data.createdAt) &&
+                 isValidTimestamp(data.updatedAt);
+        }
+
+        allow get, list: if isSignedIn() &&
+                            isValidId(listingId) &&
+                            canReadListingServiceRecords(listingId);
+
+        allow create: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidSlotKey(slotId) &&
+                         incoming().keys().hasAll([
+                           'slotId', 'listingId', 'sellerId', 'slotKey', 'slotLabel',
+                           'sortOrder', 'photoBase64', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'slotId', 'listingId', 'sellerId', 'slotKey', 'slotLabel',
+                           'sortOrder', 'photoBase64', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().sellerId == request.auth.uid &&
+                         existsAfter(/databases/$(database)/documents/listings/$(listingId)) &&
+                         getAfter(/databases/$(database)/documents/listings/$(listingId)).data.sellerId == request.auth.uid &&
+                         isValidGallerySlot(incoming(), listingId, slotId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidSlotKey(slotId) &&
+                         existing().sellerId == request.auth.uid &&
+                         incoming().sellerId == existing().sellerId &&
+                         incoming().listingId == existing().listingId &&
+                         incoming().slotId == existing().slotId &&
+                         incoming().slotKey == existing().slotKey &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'slotLabel', 'sortOrder', 'photoBase64', 'updatedAt'
+                         ]) &&
+                         isValidGallerySlot(incoming(), listingId, slotId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(listingId) &&
+                         isValidSlotKey(slotId) &&
                          existing().sellerId == request.auth.uid;
       }
     }
@@ -1347,6 +1419,69 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidId(sellerId) &&
                        sellerId == request.auth.uid;
+    }
+
+    function isValidDealershipProfile(data, dealerId) {
+      return isValidId(data.dealerId) &&
+             data.dealerId == dealerId &&
+             isValidId(data.ownerUid) &&
+             data.ownerUid == dealerId &&
+             data.name is string && data.name.size() >= 3 && data.name.size() <= 80 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.streetAddress is string && data.streetAddress.size() <= 140 &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+             data.hoursLabel is string && data.hoursLabel.size() >= 1 && data.hoursLabel.size() <= 80 &&
+             data.warrantySummary is string && data.warrantySummary.size() >= 3 && data.warrantySummary.size() <= 120 &&
+             data.warrantyMonths is int && data.warrantyMonths >= 0 && data.warrantyMonths <= 120 &&
+             data.specialtyMakes is list && data.specialtyMakes.size() <= 10 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.verifiedDealer is bool &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // 6a. Verified Dealership Directory & Storefronts (signed-in public discovery; owner-only mutations)
+    match /dealerships/{dealerId} {
+      allow get: if isSignedIn() && isValidId(dealerId);
+      allow list: if isSignedIn() &&
+                     (resource.data.active == true || resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(dealerId) &&
+                       dealerId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'dealerId', 'ownerUid', 'name', 'city', 'streetAddress',
+                         'latitude', 'longitude', 'hoursLabel', 'warrantySummary',
+                         'warrantyMonths', 'specialtyMakes', 'description',
+                         'verifiedDealer', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'dealerId', 'ownerUid', 'name', 'city', 'streetAddress',
+                         'latitude', 'longitude', 'phone', 'hoursLabel', 'warrantySummary',
+                         'warrantyMonths', 'specialtyMakes', 'description',
+                         'verifiedDealer', 'active', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidDealershipProfile(incoming(), dealerId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(dealerId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       isValidDealershipProfile(incoming(), dealerId) &&
+                       incoming().dealerId == existing().dealerId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'city', 'streetAddress', 'latitude', 'longitude',
+                         'phone', 'hoursLabel', 'warrantySummary', 'warrantyMonths',
+                         'specialtyMakes', 'description', 'verifiedDealer', 'active', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(dealerId) &&
+                       existing().ownerUid == request.auth.uid;
     }
 
     function isValidTransitPass(data) {
@@ -2345,6 +2480,136 @@ service cloud.firestore {
                        isValidDealDeskCloseOrCancel(resource.data, request.resource.data) &&
                        request.resource.data.updatedAt is timestamp &&
                        request.resource.data.updatedAt <= request.time;
+
+      allow delete: if false;
+    }
+
+    // --- SYNCED TEST-DRIVE & SHOWROOM APPOINTMENT CARDS ---
+    function isValidTestDriveAppointment(data, appointmentId) {
+      return data.appointmentId is string && data.appointmentId == appointmentId &&
+             isValidId(data.listingId) &&
+             data.vehicleTitle is string && data.vehicleTitle.size() >= 1 && data.vehicleTitle.size() <= 120 &&
+             data.listingPrice is int && data.listingPrice >= 0 && data.listingPrice <= 10000000 &&
+             (!('dealerId' in data) || data.dealerId == null || isValidId(data.dealerId)) &&
+             (!('dealerName' in data) || data.dealerName == null || (data.dealerName is string && data.dealerName.size() <= 80)) &&
+             isValidId(data.buyerId) &&
+             data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 50 &&
+             isValidId(data.sellerId) &&
+             data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 50 &&
+             data.buyerId != data.sellerId &&
+             data.participantIds is list && data.participantIds.size() == 2 &&
+             data.participantIds[0] == data.buyerId && data.participantIds[1] == data.sellerId &&
+             data.scheduledDateLabel is string && data.scheduledDateLabel.size() >= 3 && data.scheduledDateLabel.size() <= 60 &&
+             data.timeWindowLabel is string && data.timeWindowLabel.size() >= 3 && data.timeWindowLabel.size() <= 60 &&
+             data.meetupLocation is string && data.meetupLocation.size() >= 3 && data.meetupLocation.size() <= 160 &&
+             data.buyerNote is string && data.buyerNote.size() <= 400 &&
+             data.responseNote is string && data.responseNote.size() <= 300 &&
+             data.hasTradeIn is bool &&
+             (!('tradeInSummary' in data) || data.tradeInSummary == null || (data.tradeInSummary is string && data.tradeInSummary.size() <= 240)) &&
+             data.status in ['REQUESTED', 'RESCHEDULED', 'CONFIRMED', 'DECLINED', 'CANCELLED', 'COMPLETED'] &&
+             data.lastProposedByUid in data.participantIds &&
+             data.lastProposedByRole in ['BUYER', 'SELLER'] &&
+             (!('confirmedAt' in data) || data.confirmedAt == null || isValidTimestamp(data.confirmedAt)) &&
+             (!('completedAt' in data) || data.completedAt == null || isValidTimestamp(data.completedAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /testDriveAppointments/{appointmentId} {
+      allow get: if isSignedIn() &&
+                    isValidId(appointmentId) && (
+                      (resource == null && appointmentId.matches('^[a-zA-Z0-9_\\-]+_' + request.auth.uid + '$')) ||
+                      (resource != null && request.auth.uid in resource.data.participantIds)
+                    );
+
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantIds;
+
+      allow create: if isSignedIn() &&
+                       isValidId(appointmentId) &&
+                       appointmentId == (incoming().listingId + '_' + incoming().buyerId) &&
+                       incoming().keys().hasAll([
+                         'appointmentId', 'listingId', 'vehicleTitle', 'listingPrice',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'scheduledDateLabel', 'timeWindowLabel', 'meetupLocation',
+                         'buyerNote', 'responseNote', 'hasTradeIn',
+                         'status', 'lastProposedByUid', 'lastProposedByRole',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'appointmentId', 'listingId', 'vehicleTitle', 'listingPrice',
+                         'dealerId', 'dealerName',
+                         'buyerId', 'buyerName', 'sellerId', 'sellerName', 'participantIds',
+                         'scheduledDateLabel', 'timeWindowLabel', 'meetupLocation',
+                         'buyerNote', 'responseNote', 'hasTradeIn', 'tradeInSummary',
+                         'status', 'lastProposedByUid', 'lastProposedByRole',
+                         'confirmedAt', 'completedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTestDriveAppointment(incoming(), appointmentId) &&
+                       incoming().buyerId == request.auth.uid &&
+                       incoming().status == 'REQUESTED' &&
+                       incoming().lastProposedByUid == request.auth.uid &&
+                       incoming().lastProposedByRole == 'BUYER' &&
+                       (!('confirmedAt' in incoming()) || incoming().confirmedAt == null) &&
+                       (!('completedAt' in incoming()) || incoming().completedAt == null) &&
+                       exists(/databases/$(database)/documents/listings/$(incoming().listingId)) &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.sellerId == incoming().sellerId &&
+                       get(/databases/$(database)/documents/listings/$(incoming().listingId)).data.status == 'active';
+
+      allow update: if isSignedIn() &&
+                       isValidId(appointmentId) &&
+                       request.auth.uid in existing().participantIds &&
+                       existing().status != 'COMPLETED' &&
+                       isValidTestDriveAppointment(incoming(), appointmentId) &&
+                       incoming().appointmentId == existing().appointmentId &&
+                       incoming().listingId == existing().listingId &&
+                       incoming().buyerId == existing().buyerId &&
+                       incoming().sellerId == existing().sellerId &&
+                       incoming().participantIds == existing().participantIds &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Counterparty confirms current proposed slot
+                         (existing().status in ['REQUESTED', 'RESCHEDULED'] &&
+                          incoming().status == 'CONFIRMED' &&
+                          request.auth.uid != existing().lastProposedByUid &&
+                          incoming().confirmedAt is timestamp &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'responseNote', 'confirmedAt', 'updatedAt'
+                          ])) ||
+                         // Action 2: Participant proposes or reschedules date/time/location (or buyer re-requests after cancel/decline)
+                         (existing().status in ['REQUESTED', 'RESCHEDULED', 'CONFIRMED', 'DECLINED', 'CANCELLED'] &&
+                          incoming().status == 'RESCHEDULED' &&
+                          incoming().lastProposedByUid == request.auth.uid &&
+                          incoming().lastProposedByRole == (request.auth.uid == existing().buyerId ? 'BUYER' : 'SELLER') &&
+                          (!('confirmedAt' in incoming()) || incoming().confirmedAt == null) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'scheduledDateLabel', 'timeWindowLabel', 'meetupLocation',
+                            'buyerNote', 'responseNote', 'hasTradeIn', 'tradeInSummary',
+                            'status', 'lastProposedByUid', 'lastProposedByRole', 'confirmedAt', 'updatedAt'
+                          ])) ||
+                         // Action 3: Seller declines appointment request
+                         (existing().status in ['REQUESTED', 'RESCHEDULED', 'CONFIRMED'] &&
+                          incoming().status == 'DECLINED' &&
+                          request.auth.uid == existing().sellerId &&
+                          (!('confirmedAt' in incoming()) || incoming().confirmedAt == null) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'responseNote', 'confirmedAt', 'updatedAt'
+                          ])) ||
+                         // Action 4: Buyer cancels appointment request
+                         (existing().status in ['REQUESTED', 'RESCHEDULED', 'CONFIRMED'] &&
+                          incoming().status == 'CANCELLED' &&
+                          request.auth.uid == existing().buyerId &&
+                          (!('confirmedAt' in incoming()) || incoming().confirmedAt == null) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'responseNote', 'confirmedAt', 'updatedAt'
+                          ])) ||
+                         // Action 5: Either participant marks confirmed test drive completed
+                         (existing().status == 'CONFIRMED' &&
+                          incoming().status == 'COMPLETED' &&
+                          incoming().completedAt is timestamp &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'status', 'responseNote', 'completedAt', 'updatedAt'
+                          ]))
+                       );
 
       allow delete: if false;
     }

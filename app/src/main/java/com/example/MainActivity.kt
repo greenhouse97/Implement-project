@@ -10,6 +10,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Person
 import com.example.ui.screens.AuctionsScreen
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -61,10 +64,12 @@ import androidx.navigation.navArgument
 import com.example.data.firebase.configureAppCheck
 import com.example.data.repository.ClosingRoomRepository
 import com.example.data.repository.DealDeskRepository
+import com.example.data.repository.DealershipRepository
 import com.example.data.repository.DriveSureInspectionRepository
 import com.example.data.repository.GigLeaseApplicationRepository
 import com.example.data.repository.ListingPerformanceRepository
 import com.example.data.repository.ListingRepository
+import com.example.data.repository.MarketplaceLocalPrefsStore
 import com.example.data.repository.MessagingRepository
 import com.example.data.repository.OutStateImportPrepRepository
 import com.example.data.repository.ProfileRepository
@@ -72,6 +77,7 @@ import com.example.data.repository.ReviewRepository
 import com.example.data.repository.SaleConfirmationRepository
 import com.example.data.repository.SellerTitlePrepRepository
 import com.example.data.repository.SupportRepository
+import com.example.data.repository.TestDriveRepository
 import com.example.data.repository.TransitInsuranceRepository
 import com.example.data.repository.VideoCallRepository
 import com.example.location.LocationTracker
@@ -81,16 +87,23 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CarDetailScreen
 import com.example.ui.screens.ChatThreadScreen
 import com.example.ui.screens.CreateListingScreen
+import com.example.ui.screens.DealerPortalScreen
+import com.example.ui.screens.DealerStorefrontScreen
+import com.example.ui.screens.DealershipDirectoryScreen
 import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.FaqScreen
 import com.example.ui.screens.ListingMessagingScreen
 import com.example.ui.screens.LiveSupportScreen
+import com.example.ui.screens.MeetupDirectionsScreen
 import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SavedScreen
+import com.example.ui.components.DealerProfileSetupSheet
 import com.example.ui.components.GigLeaseStatusAlertBanner
+import com.example.ui.components.OfflineStatusBanner
 import com.example.ui.screens.IncomingVideoCallBanner
 import com.example.ui.screens.VideoCallScreen
+import com.example.util.ConnectivityMonitor
 import com.example.ui.theme.DriveLocalTheme
 import androidx.compose.ui.Alignment
 import com.example.ui.viewmodel.ChatViewModel
@@ -117,12 +130,22 @@ const val ROUTE_MESSAGE_SELLER = "message_seller/{listingId}?prefill={prefill}"
 const val ROUTE_LIVE_SUPPORT = "live_support"
 const val ROUTE_FAQ = "faq"
 const val ROUTE_VIDEO_CALL = "video_call/{callId}"
+const val ROUTE_DIRECTIONS = "directions/{listingId}?conversationId={conversationId}"
+const val ROUTE_DEALERSHIPS = "dealerships"
+const val ROUTE_DEALER_STOREFRONT = "dealer_storefront/{dealerId}"
+const val ROUTE_DEALER_PORTAL = "dealer_portal"
 
 private fun messageSellerRoute(listingId: String, prefill: String = ""): String =
     "message_seller/${Uri.encode(listingId)}?prefill=${Uri.encode(prefill)}"
 
 private fun videoCallRoute(callId: String): String =
     "video_call/${Uri.encode(callId)}"
+
+private fun directionsRoute(listingId: String, conversationId: String = ""): String =
+    "directions/${Uri.encode(listingId)}?conversationId=${Uri.encode(conversationId)}"
+
+private fun dealerStorefrontRoute(dealerId: String): String =
+    "dealer_storefront/${Uri.encode(dealerId)}"
 
 private data class TopLevelTab(
     val route: String,
@@ -217,7 +240,11 @@ private fun AuthenticatedApp(currentUserId: String) {
                     gigLeaseApplicationRepository = GigLeaseApplicationRepository(db),
                     inspectionRepository = DriveSureInspectionRepository(db),
                     listingPerformanceRepository = ListingPerformanceRepository(db),
-                    dealDeskRepository = DealDeskRepository(db)
+                    dealDeskRepository = DealDeskRepository(db),
+                    supportRepository = SupportRepository(db),
+                    localPrefsStore = MarketplaceLocalPrefsStore(app),
+                    dealershipRepository = DealershipRepository(db),
+                    testDriveRepository = TestDriveRepository(db)
                 )
             }
         }
@@ -233,6 +260,20 @@ private fun AuthenticatedApp(currentUserId: String) {
     val userProfile by mainViewModel.userProfile.collectAsStateWithLifecycle()
     val incomingCalls by mainViewModel.incomingCalls.collectAsStateWithLifecycle()
     val activeGigLeaseAlert by mainViewModel.activeGigLeaseAlert.collectAsStateWithLifecycle()
+    val unreadMessagesCount by mainViewModel.unreadConversationCount.collectAsStateWithLifecycle()
+    val myDealership by mainViewModel.myDealership.collectAsStateWithLifecycle()
+    val dealershipSaveBusy by mainViewModel.dealershipSaveBusy.collectAsStateWithLifecycle()
+    val locationFilterState by mainViewModel.locationFilter.collectAsStateWithLifecycle()
+    var showDealerSetupSheet by remember { mutableStateOf(false) }
+    val appContext = LocalContext.current.applicationContext
+    val connectivityMonitor = remember(appContext) { ConnectivityMonitor(appContext) }
+    val isOnline by connectivityMonitor.isOnline.collectAsStateWithLifecycle(initialValue = true)
+    var manuallyOfflineCheck by remember { mutableStateOf(false) }
+    val showOfflineBanner = !isOnline || manuallyOfflineCheck
+
+    LaunchedEffect(isOnline) {
+        if (isOnline) manuallyOfflineCheck = false
+    }
 
     LaunchedEffect(actionMessage) {
         val msg = actionMessage ?: return@LaunchedEffect
@@ -263,10 +304,25 @@ private fun AuthenticatedApp(currentUserId: String) {
                                     }
                                 },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
+                                    val showBadge = tab.route == ROUTE_MESSAGES && unreadMessagesCount > 0
+                                    BadgedBox(
+                                        badge = {
+                                            if (showBadge) {
+                                                Badge(modifier = Modifier.testTag("messages_nav_unread_badge")) {
+                                                    Text(if (unreadMessagesCount > 99) "99+" else unreadMessagesCount.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = if (showBadge) {
+                                                "${tab.label}, $unreadMessagesCount unread"
+                                            } else {
+                                                tab.label
+                                            }
+                                        )
+                                    }
                                 },
                                 label = { Text(tab.label) },
                                 modifier = Modifier.testTag("nav_${tab.route}")
@@ -297,10 +353,25 @@ private fun AuthenticatedApp(currentUserId: String) {
                                     }
                                 },
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label
-                                    )
+                                    val showBadge = tab.route == ROUTE_MESSAGES && unreadMessagesCount > 0
+                                    BadgedBox(
+                                        badge = {
+                                            if (showBadge) {
+                                                Badge(modifier = Modifier.testTag("messages_rail_unread_badge")) {
+                                                    Text(if (unreadMessagesCount > 99) "99+" else unreadMessagesCount.toString())
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = if (showBadge) {
+                                                "${tab.label}, $unreadMessagesCount unread"
+                                            } else {
+                                                tab.label
+                                            }
+                                        )
+                                    }
                                 },
                                 label = { Text(tab.label) }
                             )
@@ -308,11 +379,22 @@ private fun AuthenticatedApp(currentUserId: String) {
                     }
                 }
 
-                NavHost(
-                    navController = navController,
-                    startDestination = ROUTE_EXPLORE,
-                    modifier = Modifier.weight(1f)
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    OfflineStatusBanner(
+                        isOffline = showOfflineBanner,
+                        onRetryConnection = {
+                            val onlineNow = connectivityMonitor.isCurrentlyOnline()
+                            manuallyOfflineCheck = !onlineNow
+                            if (onlineNow) {
+                                mainViewModel.refreshAllPausedStreams()
+                            }
+                        }
+                    )
+                    NavHost(
+                        navController = navController,
+                        startDestination = ROUTE_EXPLORE,
+                        modifier = Modifier.weight(1f)
+                    ) {
                     composable(ROUTE_EXPLORE) {
                         ExploreScreen(
                             viewModel = mainViewModel,
@@ -324,6 +406,12 @@ private fun AuthenticatedApp(currentUserId: String) {
                             },
                             onOpenFaq = {
                                 navController.navigate(ROUTE_FAQ)
+                            },
+                            onOpenDirections = { id ->
+                                navController.navigate(directionsRoute(id))
+                            },
+                            onOpenDealerships = {
+                                navController.navigate(ROUTE_DEALERSHIPS)
                             }
                         )
                     }
@@ -376,6 +464,10 @@ private fun AuthenticatedApp(currentUserId: String) {
                                     mainViewModel.saveClosingRoom(updatedRoom, silent = silent) { saved ->
                                         handoffClosingRoom = saved
                                     }
+                                },
+                                onOpenListingForReview = { listingId ->
+                                    handoffClosingRoom = null
+                                    navController.navigate("car_detail/$listingId")
                                 },
                                 onDismiss = { handoffClosingRoom = null }
                             )
@@ -459,6 +551,15 @@ private fun AuthenticatedApp(currentUserId: String) {
                             },
                             onOpenFaq = {
                                 navController.navigate(ROUTE_FAQ)
+                            },
+                            onOpenDealershipDirectory = {
+                                navController.navigate(ROUTE_DEALERSHIPS)
+                            },
+                            onOpenDealerStorefront = { dealerId ->
+                                navController.navigate(dealerStorefrontRoute(dealerId))
+                            },
+                            onOpenDealerPortal = {
+                                navController.navigate(ROUTE_DEALER_PORTAL)
                             }
                         )
                     }
@@ -499,6 +600,12 @@ private fun AuthenticatedApp(currentUserId: String) {
                                 ) { callId ->
                                     navController.navigate(videoCallRoute(callId))
                                 }
+                            },
+                            onOpenDirections = { targetListingId ->
+                                navController.navigate(directionsRoute(targetListingId))
+                            },
+                            onOpenDealerStorefront = { dealerId ->
+                                navController.navigate(dealerStorefrontRoute(dealerId))
                             }
                         )
                     }
@@ -548,6 +655,9 @@ private fun AuthenticatedApp(currentUserId: String) {
                                 ) { callId ->
                                     navController.navigate(videoCallRoute(callId))
                                 }
+                            },
+                            onOpenDirections = { targetListingId, convId ->
+                                navController.navigate(directionsRoute(targetListingId, convId))
                             }
                         )
                     }
@@ -597,6 +707,9 @@ private fun AuthenticatedApp(currentUserId: String) {
                                 ) { callId ->
                                     navController.navigate(videoCallRoute(callId))
                                 }
+                            },
+                            onOpenDirections = { targetListingId, convId ->
+                                navController.navigate(directionsRoute(targetListingId, convId))
                             }
                         )
                     }
@@ -649,8 +762,116 @@ private fun AuthenticatedApp(currentUserId: String) {
                             onBack = { navController.popBackStack() }
                         )
                     }
+
+                    composable(
+                        route = ROUTE_DIRECTIONS,
+                        arguments = listOf(
+                            navArgument("listingId") { type = NavType.StringType },
+                            navArgument("conversationId") {
+                                type = NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { entry ->
+                        val listingId = entry.arguments?.getString("listingId") ?: return@composable
+                        val conversationId = entry.arguments?.getString("conversationId").orEmpty()
+                        MeetupDirectionsScreen(
+                            listingId = listingId,
+                            conversationId = conversationId,
+                            mainViewModel = mainViewModel,
+                            onOpenChat = { convId ->
+                                navController.navigate("chat_thread/$convId") {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(ROUTE_DEALERSHIPS) {
+                        DealershipDirectoryScreen(
+                            viewModel = mainViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenStorefront = { dealerId ->
+                                navController.navigate(dealerStorefrontRoute(dealerId))
+                            },
+                            onManageMyDealership = { showDealerSetupSheet = true }
+                        )
+                    }
+
+                    composable(
+                        route = ROUTE_DEALER_STOREFRONT,
+                        arguments = listOf(navArgument("dealerId") { type = NavType.StringType })
+                    ) { entry ->
+                        val dealerId = entry.arguments?.getString("dealerId") ?: return@composable
+                        DealerStorefrontScreen(
+                            dealerId = dealerId,
+                            viewModel = mainViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenListing = { id ->
+                                navController.navigate("car_detail/$id")
+                            },
+                            onMessageSeller = { targetListingId, prefill ->
+                                navController.navigate(messageSellerRoute(targetListingId, prefill))
+                            },
+                            onEditMyDealership = { showDealerSetupSheet = true },
+                            onOpenDealerPortal = {
+                                navController.navigate(ROUTE_DEALER_PORTAL)
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_DEALER_PORTAL) {
+                        DealerPortalScreen(
+                            viewModel = mainViewModel,
+                            onBack = { navController.popBackStack() },
+                            onOpenListing = { id ->
+                                navController.navigate("car_detail/$id")
+                            },
+                            onCreateSingleListing = {
+                                navController.navigate(ROUTE_CREATE_LISTING)
+                            },
+                            onConfigureDealership = { showDealerSetupSheet = true },
+                            onOpenDirections = { targetListingId ->
+                                navController.navigate(directionsRoute(targetListingId))
+                            }
+                        )
+                    }
+                }
                 }
             }
+        }
+
+        if (showDealerSetupSheet) {
+            DealerProfileSetupSheet(
+                existingProfile = myDealership,
+                defaultCity = userProfile?.city?.ifBlank { null } ?: locationFilterState.cityLabel,
+                isSaving = dealershipSaveBusy,
+                onSave = { name, city, address, phone, hours, warranty, months, makes, desc, active ->
+                    mainViewModel.saveMyDealershipProfile(
+                        name = name,
+                        city = city,
+                        streetAddress = address,
+                        phone = phone,
+                        hoursLabel = hours,
+                        warrantySummary = warranty,
+                        warrantyMonths = months,
+                        specialtyMakes = makes,
+                        description = desc,
+                        active = active
+                    ) { success ->
+                        if (success) showDealerSetupSheet = false
+                    }
+                },
+                onDeactivate = if (myDealership?.active == true) {
+                    {
+                        mainViewModel.deactivateMyDealership { success ->
+                            if (success) showDealerSetupSheet = false
+                        }
+                    }
+                } else null,
+                onDismiss = { showDealerSetupSheet = false }
+            )
         }
 
         val activeIncomingCall = incomingCalls.firstOrNull()

@@ -238,7 +238,13 @@
         "longitude": { "type": "number", "description": "Listing longitude." },
         "description": { "type": "string", "description": "Seller notes and vehicle condition details." },
         "imageKey": { "type": "string", "description": "Bundled visual fallback key." },
-        "photoBase64": { "type": "string", "description": "Optional user-picked JPEG base64 photo." },
+        "photoBase64": { "type": "string", "description": "Optional user-picked JPEG base64 cover photo." },
+        "photoCount": { "type": "integer", "description": "Total number of guided/gallery photos attached to this listing (0..6)." },
+        "gallerySlotKeys": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Ordered list of populated guided gallery slot keys."
+        },
         "vin": { "type": "string", "description": "Optional 17-character Vehicle Identification Number." },
         "acceptedPaymentMethods": {
           "type": "array",
@@ -288,6 +294,23 @@
           "type": "string",
           "description": "City, county, and state jurisdiction label for the seller's title readiness checklist."
         },
+        "sellerType": {
+          "type": "string",
+          "enum": ["PRIVATE", "DEALER"],
+          "description": "Optional seller type (PRIVATE or DEALER)."
+        },
+        "dealerId": {
+          "type": "string",
+          "description": "Optional registered DealershipProfile ID matching the owning seller UID."
+        },
+        "dealerName": {
+          "type": "string",
+          "description": "Optional denormalized dealership storefront display name."
+        },
+        "dealerWarrantyLabel": {
+          "type": "string",
+          "description": "Optional dealership warranty badge summary attached to this listing."
+        },
         "status": { "type": "string", "enum": ["active", "sold"], "description": "Listing availability status." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
@@ -311,6 +334,52 @@
         "description",
         "imageKey",
         "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DealershipProfile": {
+      "title": "DealershipProfile",
+      "description": "Verified local dealership storefront profile registered by a marketplace seller.",
+      "type": "object",
+      "properties": {
+        "dealerId": { "type": "string", "description": "Document ID matching the owning seller UID." },
+        "ownerUid": { "type": "string", "description": "Authenticated owner UID." },
+        "name": { "type": "string", "description": "Dealership storefront name." },
+        "city": { "type": "string", "description": "Primary dealership city label." },
+        "streetAddress": { "type": "string", "description": "Dealership street address." },
+        "latitude": { "type": "number", "description": "Dealership latitude." },
+        "longitude": { "type": "number", "description": "Dealership longitude." },
+        "phone": { "type": "string", "description": "Optional public dealership phone number." },
+        "hoursLabel": { "type": "string", "description": "Business hours summary." },
+        "warrantySummary": { "type": "string", "description": "Included dealer warranty summary badge." },
+        "warrantyMonths": { "type": "integer", "description": "Warranty duration in months." },
+        "specialtyMakes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Primary vehicle makes stocked by this dealership."
+        },
+        "description": { "type": "string", "description": "Dealership overview and buyer assurance details." },
+        "verifiedDealer": { "type": "boolean", "description": "Whether the dealership owner holds verified seller status." },
+        "active": { "type": "boolean", "description": "Whether the dealership storefront is active in directory search." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "dealerId",
+        "ownerUid",
+        "name",
+        "city",
+        "streetAddress",
+        "latitude",
+        "longitude",
+        "hoursLabel",
+        "warrantySummary",
+        "warrantyMonths",
+        "specialtyMakes",
+        "description",
+        "verifiedDealer",
+        "active",
         "createdAt",
         "updatedAt"
       ]
@@ -1173,6 +1242,81 @@
         "expiresAtEpochMs", "expiresAtLabel", "lastActorUid", "lastActorName", "lastActorRole",
         "responseNote", "versions", "auditTrail", "createdAt", "updatedAt"
       ]
+    },
+    "ListingPhotoSlot": {
+      "title": "ListingPhotoSlot",
+      "description": "Individual guided gallery photo slot stored in /listings/{listingId}/gallery/{slotId} to keep feed documents compact.",
+      "type": "object",
+      "properties": {
+        "slotId": {
+          "type": "string",
+          "enum": ["COVER_FRONT", "REAR_SIDE", "INTERIOR_CABIN", "ODOMETER_DASH", "VIN_ENGINE", "EXTRA_1"],
+          "description": "Guided photo slot document ID."
+        },
+        "listingId": { "type": "string", "description": "Parent vehicle listing ID." },
+        "sellerId": { "type": "string", "description": "Listing owner Firebase Auth UID." },
+        "slotKey": {
+          "type": "string",
+          "enum": ["COVER_FRONT", "REAR_SIDE", "INTERIOR_CABIN", "ODOMETER_DASH", "VIN_ENGINE", "EXTRA_1"],
+          "description": "Guided photo slot key."
+        },
+        "slotLabel": { "type": "string", "description": "Human-readable caption for this vehicle angle." },
+        "sortOrder": { "type": "integer", "description": "0-based ordering index for the swipeable gallery." },
+        "photoBase64": { "type": "string", "description": "Compressed JPEG base64 image payload (<= 180 KB)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when photo slot was first added." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": [
+        "slotId", "listingId", "sellerId", "slotKey", "slotLabel",
+        "sortOrder", "photoBase64", "createdAt", "updatedAt"
+      ]
+    },
+    "TestDriveAppointment": {
+      "title": "TestDriveAppointment",
+      "description": "Participant-scoped synced test-drive and showroom appointment request card shared between buyer, seller/dealership, and Dealer Portal.",
+      "type": "object",
+      "properties": {
+        "appointmentId": { "type": "string", "description": "Deterministic {listingId}_{buyerId} document ID." },
+        "listingId": { "type": "string", "description": "Associated vehicle listing ID." },
+        "vehicleTitle": { "type": "string", "description": "Snapshot vehicle title." },
+        "listingPrice": { "type": "integer", "description": "Snapshot vehicle price in USD." },
+        "dealerId": { "type": "string", "description": "Optional dealership storefront ID if sold by a dealer." },
+        "dealerName": { "type": "string", "description": "Optional dealership display name." },
+        "buyerId": { "type": "string", "description": "Buyer Firebase Auth UID." },
+        "buyerName": { "type": "string", "description": "Buyer display name." },
+        "sellerId": { "type": "string", "description": "Seller Firebase Auth UID." },
+        "sellerName": { "type": "string", "description": "Seller or dealer contact name." },
+        "participantIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Exact [buyerId, sellerId] array for participant isolation."
+        },
+        "scheduledDateLabel": { "type": "string", "description": "Requested or confirmed date label (e.g. Sat, Dec 27)." },
+        "timeWindowLabel": { "type": "string", "description": "Time window label (e.g. 2:00 PM - 2:45 PM)." },
+        "meetupLocation": { "type": "string", "description": "Showroom address or public meetup spot." },
+        "buyerNote": { "type": "string", "description": "Optional buyer request or questions." },
+        "responseNote": { "type": "string", "description": "Latest response or reschedule note." },
+        "hasTradeIn": { "type": "boolean", "description": "Whether buyer plans to bring a trade-in vehicle for appraisal." },
+        "tradeInSummary": { "type": "string", "description": "Optional brief summary of buyer trade-in vehicle." },
+        "status": {
+          "type": "string",
+          "enum": ["REQUESTED", "RESCHEDULED", "CONFIRMED", "DECLINED", "CANCELLED", "COMPLETED"],
+          "description": "Synced appointment lifecycle status."
+        },
+        "lastProposedByUid": { "type": "string", "description": "UID of party who proposed the current date/time/location." },
+        "lastProposedByRole": { "type": "string", "enum": ["BUYER", "SELLER"], "description": "Role of last proposer." },
+        "confirmedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when appointment was confirmed." },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when test drive completed." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of initial request." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest update." }
+      },
+      "required": [
+        "appointmentId", "listingId", "vehicleTitle", "listingPrice",
+        "buyerId", "buyerName", "sellerId", "sellerName", "participantIds",
+        "scheduledDateLabel", "timeWindowLabel", "meetupLocation",
+        "buyerNote", "responseNote", "hasTradeIn", "status",
+        "lastProposedByUid", "lastProposedByRole", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1236,6 +1380,10 @@
       "schema": { "$ref": "#/entities/VehicleServiceRecord" },
       "description": "Seller-attached vehicle service and maintenance history records."
     },
+    "/listings/{listingId}/gallery/{slotId}": {
+      "schema": { "$ref": "#/entities/ListingPhotoSlot" },
+      "description": "Guided vehicle gallery photo slots readable by listing viewers and editable only by the seller."
+    },
     "/listingViews/{viewId}": {
       "schema": { "$ref": "#/entities/ListingView" },
       "description": "Seller-readable privacy-conscious daily unique listing view records."
@@ -1280,6 +1428,10 @@
       "schema": { "$ref": "#/entities/DriveSureInspection" },
       "description": "Participant-scoped DriveSure independent pre-purchase vehicle inspection requests and completed reports."
     },
+    "/testDriveAppointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/TestDriveAppointment" },
+      "description": "Participant-scoped synced test-drive and showroom appointment requests across chat and Dealer Portal."
+    },
     "/videoCalls/{callId}": {
       "schema": { "$ref": "#/entities/VideoCallSession" },
       "description": "Participant-scoped WebRTC video call signaling sessions."
@@ -1295,6 +1447,10 @@
     "/dealDesks/{dealId}": {
       "schema": { "$ref": "#/entities/DealDeskNegotiation" },
       "description": "Participant-scoped Deal Desk negotiated vehicle offers, counters, audit trails, and informational accepted terms."
+    },
+    "/dealerships/{dealerId}": {
+      "schema": { "$ref": "#/entities/DealershipProfile" },
+      "description": "Publicly discoverable verified dealership storefronts; owner-only mutations."
     }
   }
 }

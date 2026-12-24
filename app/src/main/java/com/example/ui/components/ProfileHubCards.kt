@@ -44,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,7 +66,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.CarListing
 import com.example.data.model.Conversation
+import com.example.data.model.EditableGallerySlot
 import com.example.data.model.FavoriteListing
+import com.example.data.model.GuidedPhotoSlotEngine
 import com.example.data.model.ListingCoachEngine
 import com.example.data.model.ListingCoachFieldTarget
 import com.example.data.model.MarketplaceConstants
@@ -521,15 +524,37 @@ fun EditActiveListingDialog(
     onDismiss: () -> Unit,
     onSave: (price: Long, mileage: Long, condition: String, description: String, onComplete: (Boolean) -> Unit) -> Unit,
     allActiveListings: List<CarListing> = emptyList(),
-    searchRadiusMiles: Int = ListingCoachEngine.DEFAULT_COMPARISON_RADIUS_MILES
+    searchRadiusMiles: Int = ListingCoachEngine.DEFAULT_COMPARISON_RADIUS_MILES,
+    onLoadGallerySlots: (suspend (listingId: String, coverPhotoBase64: String?) -> List<EditableGallerySlot>)? = null,
+    onSaveWithGallery: ((price: Long, mileage: Long, condition: String, description: String, gallerySlots: List<EditableGallerySlot>, onComplete: (Boolean) -> Unit) -> Unit)? = null
 ) {
     var priceText by remember(listing.id) { mutableStateOf(listing.price.toString()) }
     var mileageText by remember(listing.id) { mutableStateOf(listing.mileage.toString()) }
     var condition by remember(listing.id) { mutableStateOf(listing.condition) }
     var description by remember(listing.id) { mutableStateOf(listing.description) }
+    var gallerySlots by remember(listing.id) {
+        mutableStateOf(
+            GuidedPhotoSlotEngine.initialEditableSlots(coverPhotoBase64 = listing.photoBase64)
+        )
+    }
+    var photosDirty by remember(listing.id) { mutableStateOf(false) }
+    var loadingGallery by remember(listing.id) { mutableStateOf(onLoadGallerySlots != null) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var showBuyerPreview by remember { mutableStateOf(false) }
+
+    LaunchedEffect(listing.id, onLoadGallerySlots) {
+        if (onLoadGallerySlots != null) {
+            loadingGallery = true
+            val loaded = runCatching {
+                onLoadGallerySlots(listing.id, listing.photoBase64)
+            }.getOrNull()
+            if (loaded != null) {
+                gallerySlots = GuidedPhotoSlotEngine.normalizeSlots(loaded)
+            }
+            loadingGallery = false
+        }
+    }
 
     val coroutineScope = rememberCoroutineScope()
     val priceMileageBringIntoView = remember { BringIntoViewRequester() }
@@ -538,12 +563,17 @@ fun EditActiveListingDialog(
     val mileageFocus = remember { FocusRequester() }
     val descriptionFocus = remember { FocusRequester() }
 
-    val coachInput = remember(listing, priceText, mileageText, condition, description) {
+    val effectiveCoverPhoto = remember(gallerySlots, listing.photoBase64) {
+        GuidedPhotoSlotEngine.effectiveCoverPhotoBase64(gallerySlots, listing.photoBase64)
+    }
+    val coachInput = remember(listing, priceText, mileageText, condition, description, effectiveCoverPhoto) {
         listing.toCoachInput().copy(
             price = priceText.toLongOrNull(),
             mileage = mileageText.toLongOrNull(),
             condition = condition,
-            description = description
+            description = description,
+            hasPhoto = !effectiveCoverPhoto.isNullOrBlank(),
+            photoBase64 = effectiveCoverPhoto
         )
     }
     val coachAssessment = remember(coachInput) {
@@ -575,7 +605,7 @@ fun EditActiveListingDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
-                .widthIn(max = 540.dp)
+                .widthIn(max = 560.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -593,7 +623,7 @@ fun EditActiveListingDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .heightIn(max = 520.dp)
+                        .heightIn(max = 540.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -601,6 +631,31 @@ fun EditActiveListingDialog(
                         text = listing.title,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
+                    )
+
+                    if (loadingGallery) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Loading listing photo angles…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    val photoCount = GuidedPhotoSlotEngine.populatedSlots(gallerySlots).size
+                    GuidedPhotoSlotPickerRow(
+                        slots = gallerySlots,
+                        onSlotsChange = { nextSlots ->
+                            gallerySlots = nextSlots
+                            photosDirty = true
+                        },
+                        titleOverride = stringResource(R.string.guided_photos_edit_section, photoCount),
+                        modifier = Modifier.testTag("edit_listing_photo_picker")
                     )
 
                     ListingCoachCard(
@@ -725,14 +780,30 @@ fun EditActiveListingDialog(
                             }
                             isSaving = true
                             errorText = null
-                            onSave(
-                                priceText.trim().toLong(),
-                                mileageText.trim().toLong(),
-                                condition,
-                                description.trim()
-                            ) { success ->
-                                isSaving = false
-                                if (success) onDismiss()
+                            val parsedPrice = priceText.trim().toLong()
+                            val parsedMileage = mileageText.trim().toLong()
+                            val trimmedDesc = description.trim()
+                            if (photosDirty && onSaveWithGallery != null) {
+                                onSaveWithGallery(
+                                    parsedPrice,
+                                    parsedMileage,
+                                    condition,
+                                    trimmedDesc,
+                                    gallerySlots
+                                ) { success ->
+                                    isSaving = false
+                                    if (success) onDismiss()
+                                }
+                            } else {
+                                onSave(
+                                    parsedPrice,
+                                    parsedMileage,
+                                    condition,
+                                    trimmedDesc
+                                ) { success ->
+                                    isSaving = false
+                                    if (success) onDismiss()
+                                }
                             }
                         },
                         enabled = !isSaving,

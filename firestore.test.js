@@ -4075,4 +4075,318 @@ test("Closing Room physical handover checklist syncs for participants and reject
   await assertSucceeds(aliceDb.collection("closingRooms").doc(roomId).delete());
 });
 
+test("Dealerships enforce public active discovery, owner-only mutations, and listing dealerId ownership", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+
+  const validDealerPayload = {
+    dealerId: ALICE_UID,
+    ownerUid: ALICE_UID,
+    name: "Bayview Certified Auto",
+    city: "San Francisco, CA",
+    streetAddress: "1450 Van Ness Ave",
+    latitude: 37.7892,
+    longitude: -122.4219,
+    phone: "(415) 555-0192",
+    hoursLabel: "Mon-Sat 9:00 AM - 7:00 PM",
+    warrantySummary: "90-Day / 3,000-mi Powertrain Warranty",
+    warrantyMonths: 3,
+    specialtyMakes: ["Toyota", "Honda", "Hyundai"],
+    description: "Family-owned independent dealer offering inspected pre-owned cars.",
+    verifiedDealer: true,
+    active: true,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated cannot read or write dealerships
+  await assertFails(unauthDb.collection("dealerships").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("dealerships").where("active", "==", true).get());
+  await assertFails(unauthDb.collection("dealerships").doc(ALICE_UID).set(validDealerPayload));
+
+  // Bob cannot create Alice's dealership document
+  await assertFails(bobDb.collection("dealerships").doc(ALICE_UID).set(validDealerPayload));
+
+  // Alice creates her dealership storefront
+  await assertSucceeds(aliceDb.collection("dealerships").doc(ALICE_UID).set(validDealerPayload));
+
+  // Signed-in Bob can read active dealerships (matching Kotlin query where active == true)
+  await assertSucceeds(bobDb.collection("dealerships").where("active", "==", true).get());
+  await assertSucceeds(bobDb.collection("dealerships").doc(ALICE_UID).get());
+
+  // Unfiltered dealerships list must be rejected
+  await assertFails(bobDb.collection("dealerships").get());
+
+  // Bob cannot edit or delete Alice's dealership
+  await assertFails(
+    bobDb.collection("dealerships").doc(ALICE_UID).update({
+      warrantySummary: "Tampered Warranty",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(bobDb.collection("dealerships").doc(ALICE_UID).delete());
+
+  // Alice updates her dealership warranty and hours while preserving createdAt/ownerUid
+  await assertSucceeds(
+    aliceDb.collection("dealerships").doc(ALICE_UID).update({
+      warrantySummary: "6-Month / 6,000-mi Limited Warranty",
+      warrantyMonths: 6,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Alice can post a listing tagged with her own dealership ID
+  await assertSucceeds(
+    aliceDb.collection("listings").doc("dealer_car_1").set(
+      validListingPayload(ALICE_UID, {
+        sellerType: "DEALER",
+        dealerId: ALICE_UID,
+        dealerName: "Bayview Certified Auto",
+        dealerWarrantyLabel: "6-Month / 6,000-mi Limited Warranty",
+      })
+    )
+  );
+
+  // Bob CANNOT spoof Alice's dealerId on his own listing
+  await assertFails(
+    bobDb.collection("listings").doc("spoof_dealer_car").set(
+      validListingPayload(BOB_UID, {
+        sellerType: "DEALER",
+        dealerId: ALICE_UID,
+        dealerName: "Bayview Certified Auto",
+      })
+    )
+  );
+});
+
+test("Guided listing gallery subcollection supports atomic batch create, public active reads, seller edits/deletes, and rejects non-owners or invalid slot IDs", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(5000);
+  const listingId = "gallery_car_1";
+
+  // Atomic batch create: parent listing + 2 guided gallery slots
+  const createBatch = aliceDb.batch();
+  createBatch.set(
+    aliceDb.collection("listings").doc(listingId),
+    validListingPayload(ALICE_UID, {
+      photoCount: 2,
+      gallerySlotKeys: ["COVER_FRONT", "ODOMETER_DASH"],
+    })
+  );
+  createBatch.set(
+    aliceDb.collection("listings").doc(listingId).collection("gallery").doc("COVER_FRONT"),
+    {
+      slotId: "COVER_FRONT",
+      listingId,
+      sellerId: ALICE_UID,
+      slotKey: "COVER_FRONT",
+      slotLabel: "Front 3/4 Cover",
+      sortOrder: 0,
+      photoBase64: "ZmFrZV9mcm9udF9qcGVn",
+      createdAt: ts,
+      updatedAt: ts,
+    }
+  );
+  createBatch.set(
+    aliceDb.collection("listings").doc(listingId).collection("gallery").doc("ODOMETER_DASH"),
+    {
+      slotId: "ODOMETER_DASH",
+      listingId,
+      sellerId: ALICE_UID,
+      slotKey: "ODOMETER_DASH",
+      slotLabel: "Odometer & Dash",
+      sortOrder: 3,
+      photoBase64: "ZmFrZV9vZG9tZXRlcl9qcGVn",
+      createdAt: ts,
+      updatedAt: ts,
+    }
+  );
+  await assertSucceeds(createBatch.commit());
+
+  // Unauthenticated reads fail; signed-in buyer Bob can list gallery slots
+  await assertFails(unauthDb.collection("listings").doc(listingId).collection("gallery").get());
+  await assertSucceeds(bobDb.collection("listings").doc(listingId).collection("gallery").get());
+
+  // Buyer Bob cannot create, overwrite, or delete Alice's gallery slots
+  await assertFails(
+    bobDb.collection("listings").doc(listingId).collection("gallery").doc("REAR_SIDE").set({
+      slotId: "REAR_SIDE",
+      listingId,
+      sellerId: BOB_UID,
+      slotKey: "REAR_SIDE",
+      slotLabel: "Rear & Side",
+      sortOrder: 1,
+      photoBase64: "aGlqYWNr",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    bobDb.collection("listings").doc(listingId).collection("gallery").doc("COVER_FRONT").delete()
+  );
+
+  // Invalid slotId rejected even for owner
+  await assertFails(
+    aliceDb.collection("listings").doc(listingId).collection("gallery").doc("INVALID_SLOT").set({
+      slotId: "INVALID_SLOT",
+      listingId,
+      sellerId: ALICE_UID,
+      slotKey: "INVALID_SLOT",
+      slotLabel: "Other",
+      sortOrder: 0,
+      photoBase64: "ZmFrZQ==",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Seller Alice can update existing slot photo and delete an extra slot
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(listingId).collection("gallery").doc("ODOMETER_DASH").update({
+      photoBase64: "dXBkYXRlZF9vZG9tZXRlcl9qcGVn",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(listingId).collection("gallery").doc("ODOMETER_DASH").delete()
+  );
+});
+
+test("TestDriveAppointments enforce participant isolation, buyer-only create, counterparty confirm, reschedule, decline/cancel, and completion", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext(CAROL_UID).firestore();
+  const ts = pastDate(5000);
+  const listingId = "test_drive_car_1";
+  const apptId = `${listingId}_${BOB_UID}`;
+
+  await assertSucceeds(
+    aliceDb.collection("listings").doc(listingId).set(
+      validListingPayload(ALICE_UID, {
+        sellerType: "DEALER",
+        dealerId: ALICE_UID,
+        dealerName: "Bayview Certified Auto",
+      })
+    )
+  );
+
+  const validApptCreate = {
+    appointmentId: apptId,
+    listingId,
+    vehicleTitle: "2023 Hyundai Ioniq 5 SEL AWD",
+    listingPrice: 32900,
+    dealerId: ALICE_UID,
+    dealerName: "Bayview Certified Auto",
+    buyerId: BOB_UID,
+    buyerName: "Bob B.",
+    sellerId: ALICE_UID,
+    sellerName: "Alice M.",
+    participantIds: [BOB_UID, ALICE_UID],
+    scheduledDateLabel: "Sat, Dec 27",
+    timeWindowLabel: "11:00 AM - 11:45 AM",
+    meetupLocation: "1450 Van Ness Ave, San Francisco, CA",
+    buyerNote: "Looking forward to checking highway range and trunk space.",
+    responseNote: "",
+    hasTradeIn: true,
+    tradeInSummary: "2018 Honda Civic EX · est. $12,400",
+    status: "REQUESTED",
+    lastProposedByUid: BOB_UID,
+    lastProposedByRole: "BUYER",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Unauthenticated & non-buyer/outsider create blocked
+  await assertFails(unauthDb.collection("testDriveAppointments").doc(apptId).set(validApptCreate));
+  await assertFails(carolDb.collection("testDriveAppointments").doc(apptId).set(validApptCreate));
+  await assertFails(
+    bobDb.collection("testDriveAppointments").doc(apptId).set({
+      ...validApptCreate,
+      status: "CONFIRMED",
+      confirmedAt: ts,
+    })
+  );
+
+  // Buyer Bob creates appointment request
+  await assertSucceeds(
+    bobDb.collection("testDriveAppointments").doc(apptId).set(validApptCreate)
+  );
+
+  // Carol cannot read or list
+  await assertFails(carolDb.collection("testDriveAppointments").doc(apptId).get());
+  await assertFails(carolDb.collection("testDriveAppointments").get());
+
+  // Buyer & Dealer can list via participantIds array-contains
+  await assertSucceeds(
+    aliceDb.collection("testDriveAppointments").where("participantIds", "array-contains", ALICE_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("testDriveAppointments").where("participantIds", "array-contains", BOB_UID).get()
+  );
+
+  // Buyer CANNOT self-confirm own proposal
+  await assertFails(
+    bobDb.collection("testDriveAppointments").doc(apptId).update({
+      status: "CONFIRMED",
+      responseNote: "Self-approved",
+      confirmedAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Dealer Alice reschedules time window -> lastProposedByUid becomes ALICE
+  await assertSucceeds(
+    aliceDb.collection("testDriveAppointments").doc(apptId).update({
+      scheduledDateLabel: "Sun, Dec 28",
+      timeWindowLabel: "2:00 PM - 2:45 PM",
+      meetupLocation: "1450 Van Ness Ave, San Francisco, CA",
+      buyerNote: validApptCreate.buyerNote,
+      responseNote: "Sat morning is booked; Sunday 2 PM works great!",
+      hasTradeIn: true,
+      tradeInSummary: validApptCreate.tradeInSummary,
+      status: "RESCHEDULED",
+      lastProposedByUid: ALICE_UID,
+      lastProposedByRole: "SELLER",
+      confirmedAt: null,
+      updatedAt: pastDate(1200),
+    })
+  );
+
+  // Buyer Bob confirms dealer's rescheduled time -> CONFIRMED
+  await assertSucceeds(
+    bobDb.collection("testDriveAppointments").doc(apptId).update({
+      status: "CONFIRMED",
+      responseNote: "Confirmed for Sunday at 2 PM.",
+      confirmedAt: pastDate(800),
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Dealer marks test drive COMPLETED -> terminal lock prevents future edits
+  await assertSucceeds(
+    aliceDb.collection("testDriveAppointments").doc(apptId).update({
+      status: "COMPLETED",
+      responseNote: "Completed test drive and trade-in walkaround.",
+      completedAt: pastDate(400),
+      updatedAt: pastDate(400),
+    })
+  );
+
+  await assertFails(
+    bobDb.collection("testDriveAppointments").doc(apptId).update({
+      status: "CANCELLED",
+      responseNote: "Late cancel",
+      confirmedAt: null,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+
+
 
