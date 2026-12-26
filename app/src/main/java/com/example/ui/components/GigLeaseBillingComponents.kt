@@ -498,6 +498,16 @@ fun CurrentBillAndRolloverSummaryCard(
                                 ),
                                 color = AmberSecondary
                             )
+                            if (GigLeaseBillingEngine.isDueAtPickupDeferred(application)) {
+                                Text(
+                                    text = "Pickup balance included",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = PlusJakartaSansFontFamily
+                                    ),
+                                    color = AmberSecondaryOnContainer,
+                                    modifier = Modifier.testTag("gig_bill_pickup_included_caption")
+                                )
+                            }
                         }
                     }
                 }

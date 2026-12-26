@@ -272,6 +272,7 @@ fun CarDetailScreen(
         if (loaded != null) {
             selectedPaymentMethod = loaded.effectivePaymentMethods().firstOrNull() ?: "Cash"
             viewModel.recordCarViewed(loaded)
+            viewModel.checkCachedVehicleHistory(loaded)
         }
     }
 
@@ -1452,6 +1453,7 @@ fun CarDetailScreen(
         VehicleHistoryReportDialog(
             historyState = vehicleHistoryState,
             onRetry = { viewModel.loadVehicleHistoryReport(currentCar) },
+            onRefresh = { viewModel.loadVehicleHistoryReport(currentCar, forceRefresh = true) },
             onDismiss = { showHistoryDialog = false }
         )
     }

@@ -54,6 +54,7 @@ import com.example.data.model.ClosingRoomStatus
 import com.example.data.model.VehicleAuction
 import com.example.data.model.VehicleBid
 import com.example.data.model.AchExceptionItem
+import com.example.data.model.DueAtPickupDeferralRequest
 import com.example.data.model.FirstTimeTitleComplianceEngine
 import com.example.data.model.FlexiblePaymentSubmission
 import com.example.data.model.GigLeaseApplication
@@ -116,7 +117,9 @@ import com.example.data.repository.SellerTitlePrepRepository
 import com.example.data.repository.SupportRepository
 import com.example.data.repository.TestDriveRepository
 import com.example.data.repository.TransitInsuranceRepository
+import com.example.data.repository.VehicleHistoryCacheStore
 import com.example.data.repository.VideoCallRepository
+import com.example.data.remote.VinValidator
 import com.example.location.GeoUtils
 import com.example.location.LocationTracker
 import com.example.notifications.LocalNotificationHelper
@@ -297,7 +300,7 @@ class MainViewModel(
     private val notificationHelper: LocalNotificationHelper,
     val currentUserId: String,
     private val vinLookupService: VinLookupService = VinLookupService(),
-    private val vehicleHistoryService: VehicleHistoryService = VehicleHistoryService(),
+    vehicleHistoryService: VehicleHistoryService = VehicleHistoryService(),
     private val sellerVerificationService: SellerVerificationService = SellerVerificationService(),
     private val videoCallRepository: VideoCallRepository? = null,
     private val transitInsuranceRepository: TransitInsuranceRepository? = null,
@@ -312,10 +315,18 @@ class MainViewModel(
     private val dealDeskRepository: DealDeskRepository? = null,
     private val supportRepository: SupportRepository? = null,
     private val localPrefsStore: MarketplaceLocalPrefsStore? = null,
+    private val vehicleHistoryCacheStore: VehicleHistoryCacheStore? = null,
     private val dealershipRepository: DealershipRepository? = null,
     private val placesRepository: GooglePlacesRepository = GooglePlacesRepository(),
     private val testDriveRepository: TestDriveRepository? = null
 ) : ViewModel() {
+
+    private val vehicleHistoryService: VehicleHistoryService =
+        if (vehicleHistoryCacheStore != null && vehicleHistoryService.cacheStore == null) {
+            vehicleHistoryService.withCacheStore(vehicleHistoryCacheStore)
+        } else {
+            vehicleHistoryService
+        }
 
     private val _locationFilter = MutableStateFlow(LocationFilterState())
     val locationFilter: StateFlow<LocationFilterState> = _locationFilter.asStateFlow()
@@ -472,6 +483,37 @@ class MainViewModel(
                 }
                 _isLoadingMore.value = false
             }
+        }
+    }
+
+    fun deferGigLeaseDueAtPickup(
+        application: GigLeaseApplication,
+        request: DueAtPickupDeferralRequest
+    ) {
+        val repo = gigLeaseApplicationRepository ?: run {
+            _actionMessage.value = "Due-at-pickup storage is unavailable right now."
+            return
+        }
+        val appId = application.effectiveId()
+        if (appId.isBlank()) return
+        val outcomeResult = GigLeaseBillingEngine.applyDueAtPickupDeferral(application, request)
+        outcomeResult.onFailure { err ->
+            _actionMessage.value = err.localizedMessage ?: "Could not defer due-at-pickup balance."
+            return
+        }
+        val outcome = outcomeResult.getOrThrow()
+        viewModelScope.launch {
+            repo.saveDueAtPickupDeferral(appId, outcome)
+                .onSuccess { saved ->
+                    _actionMessage.value = if (saved.deferredAmountUsd > 0L) {
+                        "Due-at-pickup rollover confirmed: \$${saved.deferredAmountUsd} deferred to first bill (due ${saved.firstDueDateIso})."
+                    } else {
+                        "Due-at-pickup paid in full: \$${saved.paidTodayUsd} recorded."
+                    }
+                }
+                .onFailure { err ->
+                    _actionMessage.value = err.localizedMessage ?: "Failed to save due-at-pickup rollover."
+                }
         }
     }
 
@@ -2267,11 +2309,11 @@ class MainViewModel(
         _vinLookupState.value = VinLookupUiState.Idle
     }
 
-    fun loadVehicleHistoryReport(listing: CarListing) {
+    fun loadVehicleHistoryReport(listing: CarListing, forceRefresh: Boolean = false) {
         historyLookupJob?.cancel()
         historyLookupJob = viewModelScope.launch {
             _vehicleHistoryState.value = VehicleHistoryUiState.Loading(listing.id)
-            val result = vehicleHistoryService.fetchReport(listing)
+            val result = vehicleHistoryService.fetchReport(listing, forceRefresh = forceRefresh)
             _vehicleHistoryState.value = result.fold(
                 onSuccess = { VehicleHistoryUiState.Success(it) },
                 onFailure = {
@@ -2280,6 +2322,33 @@ class MainViewModel(
                     )
                 }
             )
+        }
+    }
+
+    fun checkCachedVehicleHistory(listing: CarListing) {
+        val cleanVin = listing.vin
+            ?.let { VinValidator.sanitizeInput(it) }
+            ?.takeIf { VinValidator.isValid(it) }
+            ?: return
+
+        val syncEntry = vehicleHistoryCacheStore?.getInMemory(cleanVin)
+        if (syncEntry != null) {
+            val current = _vehicleHistoryState.value
+            if (current is VehicleHistoryUiState.Idle || (current is VehicleHistoryUiState.Success && current.report.listingId != listing.id)) {
+                _vehicleHistoryState.value = VehicleHistoryUiState.Success(syncEntry.toReport(listing))
+            }
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val diskEntry = vehicleHistoryCacheStore?.get(cleanVin) ?: return@launch
+            val report = diskEntry.toReport(listing)
+            withContext(Dispatchers.Main) {
+                val current = _vehicleHistoryState.value
+                if (current is VehicleHistoryUiState.Idle || (current is VehicleHistoryUiState.Success && current.report.listingId != listing.id)) {
+                    _vehicleHistoryState.value = VehicleHistoryUiState.Success(report)
+                }
+            }
         }
     }
 

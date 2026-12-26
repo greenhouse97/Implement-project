@@ -1878,6 +1878,12 @@ fun ExploreScreen(
                         successMessage = message
                     )
                 },
+                onDeferDueAtPickup = { request ->
+                    viewModel.deferGigLeaseDueAtPickup(
+                        application = livePickupApp,
+                        request = request
+                    )
+                },
                 initialTab = activeHomePickupInitialTab,
                 onDismiss = { activeHomePickupAppId = null }
             )

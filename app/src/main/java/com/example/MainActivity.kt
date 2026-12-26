@@ -79,6 +79,7 @@ import com.example.data.repository.SellerTitlePrepRepository
 import com.example.data.repository.SupportRepository
 import com.example.data.repository.TestDriveRepository
 import com.example.data.repository.TransitInsuranceRepository
+import com.example.data.repository.VehicleHistoryCacheStore
 import com.example.data.repository.VideoCallRepository
 import com.example.location.LocationTracker
 import com.example.notifications.LocalNotificationHelper
@@ -245,6 +246,7 @@ private fun AuthenticatedApp(currentUserId: String) {
                     dealDeskRepository = DealDeskRepository(db),
                     supportRepository = SupportRepository(db),
                     localPrefsStore = MarketplaceLocalPrefsStore(app),
+                    vehicleHistoryCacheStore = VehicleHistoryCacheStore(app),
                     dealershipRepository = DealershipRepository(db),
                     testDriveRepository = TestDriveRepository(db)
                 )

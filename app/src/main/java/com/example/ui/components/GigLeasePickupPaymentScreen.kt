@@ -42,9 +42,12 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.EventAvailable
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -93,6 +96,7 @@ import com.example.data.model.AchExceptionItem
 import com.example.data.model.AchExceptionStatus
 import com.example.data.model.BillItemVisualStatus
 import com.example.data.model.BillingPaymentChannel
+import com.example.data.model.DueAtPickupDeferralRequest
 import com.example.data.model.FlexiblePaymentSubmission
 import com.example.data.model.GigLeaseApplication
 import com.example.data.model.GigLeaseBillingEngine
@@ -133,6 +137,7 @@ fun GigLeasePickupPaymentScreen(
     onLogFlexiblePayment: ((FlexiblePaymentSubmission) -> Unit)? = null,
     onSaveAchDecisions: (List<AchExceptionItem>, Long, String) -> Unit = { _, _, _ -> },
     onSavePaperMail: (PaperMailPreferences, String) -> Unit = { _, _ -> },
+    onDeferDueAtPickup: (DueAtPickupDeferralRequest) -> Unit = {},
     initialTab: PickupPaymentTab = PickupPaymentTab.PAYMENTS
 ) {
     val nf = remember { NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 } }
@@ -719,7 +724,8 @@ fun GigLeasePickupPaymentScreen(
                                                     pickupNote,
                                                     checked
                                                 )
-                                            }
+                                            },
+                                            onDeferDueAtPickup = onDeferDueAtPickup
                                         )
                                     }
 
@@ -1214,21 +1220,65 @@ private fun PaymentScheduleAndEntryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DueAtPickupSettlementCard(
     application: GigLeaseApplication,
     plan: GigLeasePlanType,
     settlementConfirmed: Boolean,
-    onToggleSettlement: (Boolean) -> Unit
+    onToggleSettlement: (Boolean) -> Unit,
+    onDeferDueAtPickup: (DueAtPickupDeferralRequest) -> Unit = {}
 ) {
     val nf = remember { NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 } }
+    val isDeferred = remember(application) {
+        GigLeaseBillingEngine.isDueAtPickupDeferred(application)
+    }
+    val totalDue = application.totalDueAtPickupUsd.coerceAtLeast(0L)
+    var deferExpanded by rememberSaveable(application.effectiveId()) { mutableStateOf(false) }
+    var payTodayText by rememberSaveable(application.effectiveId()) { mutableStateOf("0") }
+    var selectedOffsetDays by rememberSaveable(application.effectiveId()) {
+        mutableIntStateOf(application.firstDueDateOffsetDays.coerceIn(3, 14))
+    }
+    var reasonNote by rememberSaveable(application.effectiveId()) { mutableStateOf("") }
+    var selectedChannel by rememberSaveable(application.effectiveId()) {
+        mutableStateOf(BillingPaymentChannel.EXTERNAL_ACH)
+    }
+
+    val parsedPayToday = (payTodayText.toLongOrNull() ?: 0L).coerceIn(0L, totalDue)
+    val preview = remember(application, parsedPayToday, selectedOffsetDays) {
+        GigLeaseBillingEngine.computeDueAtPickupDeferralPreview(
+            application = application,
+            payTodayUsd = parsedPayToday,
+            firstDueOffsetDays = selectedOffsetDays
+        )
+    }
+
+    val statusLabel = when {
+        settlementConfirmed -> "Confirmed"
+        isDeferred -> "Deferred"
+        else -> "Pending"
+    }
+    val statusContainerColor = when {
+        settlementConfirmed -> EmeraldTertiaryContainer
+        isDeferred -> AmberSecondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val statusContentColor = when {
+        settlementConfirmed -> EmeraldTertiaryOnContainer
+        isDeferred -> AmberSecondaryOnContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
-            if (settlementConfirmed) EmeraldTertiary.copy(alpha = 0.4f)
-            else AmberSecondary.copy(alpha = 0.4f)
+            when {
+                settlementConfirmed -> EmeraldTertiary.copy(alpha = 0.4f)
+                isDeferred -> AmberSecondary.copy(alpha = 0.5f)
+                else -> AmberSecondary.copy(alpha = 0.3f)
+            }
         ),
         tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
@@ -1249,7 +1299,11 @@ private fun DueAtPickupSettlementCard(
                     Icon(
                         imageVector = Icons.Rounded.ReceiptLong,
                         contentDescription = null,
-                        tint = if (settlementConfirmed) EmeraldTertiary else CobaltPrimary
+                        tint = when {
+                            settlementConfirmed -> EmeraldTertiary
+                            isDeferred -> AmberSecondary
+                            else -> CobaltPrimary
+                        }
                     )
                     Text(
                         text = "Due-at-Pickup Settlement",
@@ -1261,15 +1315,16 @@ private fun DueAtPickupSettlementCard(
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (settlementConfirmed) EmeraldTertiaryContainer else AmberSecondaryContainer
+                    color = statusContainerColor,
+                    modifier = Modifier.testTag("gig_pickup_status_pill")
                 ) {
                     Text(
-                        text = if (settlementConfirmed) "Confirmed" else "Pending",
+                        text = statusLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = SpaceGroteskFontFamily,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = if (settlementConfirmed) EmeraldTertiaryOnContainer else AmberSecondaryOnContainer,
+                        color = statusContentColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -1325,6 +1380,264 @@ private fun DueAtPickupSettlementCard(
                     colors = SwitchDefaults.colors(checkedTrackColor = EmeraldTertiary),
                     modifier = Modifier.testTag("gig_pickup_settlement_switch")
                 )
+            }
+
+            if (isDeferred && !settlementConfirmed) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AmberSecondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, AmberSecondary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gig_pickup_deferred_info")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = AmberSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (application.firstDueDateIso.isNotBlank()) {
+                                    "First due ${application.firstDueDateIso}"
+                                } else {
+                                    "Rollover / extension recorded"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = AmberSecondaryOnContainer
+                            )
+                        }
+                        val noteText = application.lastShortfallNote.ifBlank { application.pickupScheduleNote }
+                        if (noteText.isNotBlank()) {
+                            Text(
+                                text = noteText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = PlusJakartaSansFontFamily
+                                ),
+                                color = AmberSecondaryOnContainer
+                            )
+                        }
+                    }
+                }
+            } else if (!settlementConfirmed && !isDeferred) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                OutlinedButton(
+                    onClick = { deferExpanded = !deferExpanded },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("gig_pickup_defer_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Defer / Roll Over Due at Pickup",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = if (deferExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = deferExpanded,
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = payTodayText,
+                            onValueChange = { raw ->
+                                val digits = raw.filter { it.isDigit() }
+                                payTodayText = if (digits.isEmpty()) {
+                                    ""
+                                } else {
+                                    digits.toLongOrNull()?.coerceIn(0L, totalDue)?.toString() ?: "0"
+                                }
+                            },
+                            label = { Text("Pay today ($)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gig_pickup_defer_pay_input")
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val halfAmount = (totalDue / 2L)
+                            FilterChip(
+                                selected = parsedPayToday == 0L,
+                                onClick = { payTodayText = "0" },
+                                label = { Text("\$0") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                            FilterChip(
+                                selected = parsedPayToday == halfAmount && halfAmount > 0L,
+                                onClick = { payTodayText = halfAmount.toString() },
+                                label = { Text("50% (${nf.format(halfAmount)})") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                            if (totalDue > 100L) {
+                                FilterChip(
+                                    selected = parsedPayToday == 100L,
+                                    onClick = { payTodayText = "100" },
+                                    label = { Text("\$100") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "First due-date extension",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(3, 7, 10, 14).forEach { days ->
+                                FilterChip(
+                                    selected = selectedOffsetDays == days,
+                                    onClick = { selectedOffsetDays = days },
+                                    label = { Text("$days days") },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = reasonNote,
+                            onValueChange = { reasonNote = it.take(100) },
+                            label = { Text("Reason (optional)") },
+                            placeholder = { Text("Waiting on weekly payout") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gig_pickup_defer_reason_input")
+                        )
+
+                        Text(
+                            text = "Payment channel",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            BillingPaymentChannel.entries.forEach { channel ->
+                                FilterChip(
+                                    selected = selectedChannel == channel,
+                                    onClick = { selectedChannel = channel },
+                                    label = { Text(channel.label) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, CobaltPrimary.copy(alpha = 0.2f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gig_pickup_defer_preview")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Extension Preview",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = CobaltPrimary
+                                )
+                                PickupLedgerRow("Paid today", nf.format(preview.paidTodayUsd))
+                                PickupLedgerRow("Deferred to next bill", nf.format(preview.deferredAmountUsd))
+                                PickupLedgerRow("New first due date", preview.newFirstDueDateIso)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                PickupLedgerRow(
+                                    "Projected next cycle total",
+                                    nf.format(preview.projectedNextCycleTotalUsd),
+                                    bold = true
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Explicit payment extension — rolls unpaid pickup balance into your next billing cycle with no automatic late fee simulated.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = PlusJakartaSansFontFamily
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Button(
+                            onClick = {
+                                onDeferDueAtPickup(
+                                    DueAtPickupDeferralRequest(
+                                        payTodayUsd = parsedPayToday,
+                                        firstDueOffsetDays = selectedOffsetDays,
+                                        reasonNote = reasonNote.trim(),
+                                        channel = selectedChannel
+                                    )
+                                )
+                                deferExpanded = false
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CobaltPrimary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("gig_pickup_defer_confirm_button")
+                        ) {
+                            Text(
+                                text = "Confirm Rollover / Extension",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
     }

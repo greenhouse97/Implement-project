@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.AchExceptionItem
+import com.example.data.model.DueAtPickupDeferralOutcome
 import com.example.data.model.FlexiblePaymentOutcome
 import com.example.data.model.GigIntendedUse
 import com.example.data.model.GigLeaseApplication
@@ -252,6 +253,69 @@ class GigLeaseApplicationRepository(
                 )
                 .await()
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveDueAtPickupDeferral(
+        applicationId: String,
+        outcome: DueAtPickupDeferralOutcome
+    ): Result<DueAtPickupDeferralOutcome> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanId = applicationId.trim()
+        if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("Invalid application ID."))
+        val path = "users/$uid/gigLeaseApplications/$cleanId"
+
+        val cleanLogs = outcome.updatedLogs
+            .map { GigLeasePickupPaymentEngine.sanitizePaymentLog(it) }
+            .sortedByDescending { it.createdAtMillis }
+            .take(GigLeasePickupPaymentEngine.MAX_PAYMENT_LOGS)
+
+        val cleanCarriedShortfall = outcome.updatedCarriedShortfallUsd.coerceIn(0L, 50_000L)
+        val cleanOffsetDays = outcome.firstDueDateOffsetDays.coerceIn(3, 14)
+        val cleanFirstDueDateIso = outcome.firstDueDateIso.trim().take(16)
+        val cleanPickupScheduleNote = outcome.pickupScheduleNote.trim().take(160)
+        val cleanLastShortfallNote = outcome.lastShortfallNote.trim().take(180)
+        val cleanInsufficientFundsDeclaredAtIso = outcome.insufficientFundsDeclaredAtIso.trim().take(16)
+
+        val sanitizedOutcome = outcome.copy(
+            updatedLogs = cleanLogs,
+            updatedCarriedShortfallUsd = cleanCarriedShortfall,
+            firstDueDateOffsetDays = cleanOffsetDays,
+            firstDueDateIso = cleanFirstDueDateIso,
+            pickupScheduleNote = cleanPickupScheduleNote,
+            lastShortfallNote = cleanLastShortfallNote,
+            insufficientFundsDeclaredAtIso = cleanInsufficientFundsDeclaredAtIso
+        )
+
+        return try {
+            db.collection("users")
+                .document(uid)
+                .collection("gigLeaseApplications")
+                .document(cleanId)
+                .update(
+                    mapOf(
+                        "pickupSettlementConfirmed" to sanitizedOutcome.pickupSettlementConfirmed,
+                        "pickupScheduleNote" to sanitizedOutcome.pickupScheduleNote,
+                        "leasePaymentLogs" to paymentLogsToFirestoreList(cleanLogs),
+                        "firstDueDateOffsetDays" to sanitizedOutcome.firstDueDateOffsetDays,
+                        "firstDueDateIso" to sanitizedOutcome.firstDueDateIso,
+                        "carriedForwardShortfallUsd" to sanitizedOutcome.updatedCarriedShortfallUsd,
+                        "lastShortfallNote" to sanitizedOutcome.lastShortfallNote,
+                        "insufficientFundsDeclaredAtIso" to sanitizedOutcome.insufficientFundsDeclaredAtIso,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(sanitizedOutcome)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

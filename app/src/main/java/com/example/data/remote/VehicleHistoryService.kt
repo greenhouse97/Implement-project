@@ -13,6 +13,8 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Query
 import java.util.concurrent.TimeUnit
+import com.example.data.repository.CachedVehicleHistoryEntry
+import com.example.data.repository.VehicleHistoryCacheStore
 
 data class NhtsaRecallResponse(
     @Json(name = "Count") val count: Int = 0,
@@ -54,7 +56,10 @@ data class VehicleHistoryReport(
     val commercialEvents: List<HistoryEventRecord>,
     val commercialStatusMessage: String,
     val carfaxPurchaseUrl: String,
-    val autoCheckPurchaseUrl: String
+    val autoCheckPurchaseUrl: String,
+    val fromCache: Boolean = false,
+    val fetchedAtEpochMs: Long = 0L,
+    val carsXeSucceeded: Boolean = false
 )
 
 sealed interface VehicleHistoryUiState {
@@ -84,14 +89,44 @@ interface CarsXeHistoryApi {
 class VehicleHistoryService(
     private val recallApi: NhtsaRecallApi = createDefaultRecallApi(),
     private val carsXeApi: CarsXeHistoryApi = createDefaultCarsXeApi(),
-    private val carsXeApiKeyProvider: () -> String = { BuildConfig.CARSXE_API_KEY }
+    private val carsXeApiKeyProvider: () -> String = { BuildConfig.CARSXE_API_KEY },
+    val cacheStore: VehicleHistoryCacheStore? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
-    suspend fun fetchReport(listing: CarListing): Result<VehicleHistoryReport> {
+    fun withCacheStore(store: VehicleHistoryCacheStore): VehicleHistoryService =
+        VehicleHistoryService(
+            recallApi = recallApi,
+            carsXeApi = carsXeApi,
+            carsXeApiKeyProvider = carsXeApiKeyProvider,
+            cacheStore = store,
+            clock = clock
+        )
+
+    suspend fun fetchReport(listing: CarListing, forceRefresh: Boolean = false): Result<VehicleHistoryReport> {
         val cleanVin = listing.vin
             ?.let { VinValidator.sanitizeInput(it) }
             ?.takeIf { VinValidator.isValid(it) }
         val vehicleLabel = "${listing.year} ${listing.make} ${listing.model}".trim()
             .ifBlank { listing.title }
+
+        val apiKey = carsXeApiKeyProvider().trim()
+        val commercialConfigured = apiKey.isNotBlank() &&
+            apiKey != "CARSXE_API_KEY_DEFAULT_VALUE" &&
+            !apiKey.startsWith("YOUR_")
+
+        if (!forceRefresh && cleanVin != null && cacheStore != null) {
+            val cached = cacheStore.get(cleanVin)
+            if (cached != null) {
+                val isUsable = if (commercialConfigured) {
+                    cached.carsXeSucceeded
+                } else {
+                    cached.recallFetchSucceeded
+                }
+                if (isUsable) {
+                    return Result.success(cached.toReport(listing))
+                }
+            }
+        }
 
         var recalls: List<NhtsaRecallRecord> = emptyList()
         var recallStatusMessage = "No open NHTSA recalls returned."
@@ -116,12 +151,9 @@ class VehicleHistoryService(
             recallStatusMessage = "Could not reach NHTSA recall database right now. Try again shortly."
         }
 
-        val apiKey = carsXeApiKeyProvider().trim()
-        val commercialConfigured = apiKey.isNotBlank() &&
-            apiKey != "CARSXE_API_KEY_DEFAULT_VALUE" &&
-            !apiKey.startsWith("YOUR_")
         var commercialEvents: List<HistoryEventRecord> = emptyList()
         val commercialStatusMessage: String
+        var carsXeSucceeded = false
 
         if (!commercialConfigured) {
             commercialStatusMessage = if (cleanVin != null) {
@@ -137,22 +169,45 @@ class VehicleHistoryService(
                 commercialEvents = parseCarsXeHistoryPayload(payload)
                 val succeeded = payload["success"] as? Boolean ?: commercialEvents.isNotEmpty()
                 if (!succeeded && commercialEvents.isEmpty()) {
+                    carsXeSucceeded = false
                     (payload["message"] as? String)
                         ?: "No detailed CarsXE history records returned for VIN $cleanVin."
-                } else if (commercialEvents.isEmpty()) {
-                    "CarsXE verified VIN $cleanVin with 0 flagged title brands or salvage events."
                 } else {
-                    "Loaded ${commercialEvents.size} CarsXE history record(s) for VIN $cleanVin."
+                    carsXeSucceeded = true
+                    if (commercialEvents.isEmpty()) {
+                        "CarsXE verified VIN $cleanVin with 0 flagged title brands or salvage events."
+                    } else {
+                        "Loaded ${commercialEvents.size} CarsXE history record(s) for VIN $cleanVin."
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                carsXeSucceeded = false
                 "CarsXE history lookup failed for VIN $cleanVin. You can still purchase an official CARFAX or AutoCheck report below."
             }
         }
 
-        if (!recallSuccess && !commercialConfigured && cleanVin == null) {
-            // Still return a structured report so buyers can view error/status and use CARFAX/AutoCheck external purchase links.
+        val now = clock()
+        val shouldCache = cleanVin != null && if (commercialConfigured) {
+            carsXeSucceeded
+        } else {
+            recallSuccess
+        }
+
+        if (shouldCache && cleanVin != null && cacheStore != null) {
+            val entry = CachedVehicleHistoryEntry(
+                vin = cleanVin,
+                fetchedAtEpochMs = now,
+                recalls = recalls,
+                recallStatusMessage = recallStatusMessage,
+                recallFetchSucceeded = recallSuccess,
+                commercialApiConfigured = commercialConfigured,
+                commercialEvents = commercialEvents,
+                commercialStatusMessage = commercialStatusMessage,
+                carsXeSucceeded = carsXeSucceeded
+            )
+            cacheStore.put(cleanVin, entry)
         }
 
         return Result.success(
@@ -167,7 +222,10 @@ class VehicleHistoryService(
                 commercialEvents = commercialEvents,
                 commercialStatusMessage = commercialStatusMessage,
                 carfaxPurchaseUrl = buildCarfaxUrl(cleanVin),
-                autoCheckPurchaseUrl = buildAutoCheckUrl(cleanVin)
+                autoCheckPurchaseUrl = buildAutoCheckUrl(cleanVin),
+                fromCache = false,
+                fetchedAtEpochMs = now,
+                carsXeSucceeded = carsXeSucceeded
             )
         )
     }
@@ -282,3 +340,128 @@ class VehicleHistoryService(
         }
     }
 }
+
+enum class LemonCheckStatus {
+    CLEAN,
+    OPEN_RECALLS,
+    FLAGGED,
+    NEEDS_VIN,
+    PARTIAL
+}
+
+data class LemonCheckSummary(
+    val status: LemonCheckStatus,
+    val badgeLabel: String,
+    val explanation: String
+)
+
+object LemonCheckEngine {
+    val FLAGGED_KEYWORDS = listOf(
+        "salvage",
+        "rebuilt",
+        "flood",
+        "junk",
+        "lemon",
+        "total loss",
+        "fire",
+        "odometer rollback",
+        "frame damage"
+    )
+
+    fun computeLemonCheckSummary(report: VehicleHistoryReport): LemonCheckSummary {
+        // 1. FLAGGED if any commercialEvents title/detail matches salvage, rebuilt, flood, junk, lemon, total loss, fire, odometer rollback, or frame damage (case-insensitive).
+        val hasFlaggedEvent = report.commercialEvents.any { event ->
+            val combined = "${event.title} ${event.detail}"
+            FLAGGED_KEYWORDS.any { kw -> combined.contains(kw, ignoreCase = true) }
+        }
+        if (hasFlaggedEvent) {
+            return LemonCheckSummary(
+                status = LemonCheckStatus.FLAGGED,
+                badgeLabel = "Flagged Issue",
+                explanation = "Title brand, salvage, or severe damage history recorded."
+            )
+        }
+
+        // 2. OPEN_RECALLS if not flagged and recalls.isNotEmpty().
+        if (report.recalls.isNotEmpty()) {
+            val count = report.recalls.size
+            return LemonCheckSummary(
+                status = LemonCheckStatus.OPEN_RECALLS,
+                badgeLabel = "$count Open Recall${if (count > 1) "s" else ""}",
+                explanation = "$count open NHTSA safety recall campaign(s) need remedy."
+            )
+        }
+
+        // 3. CLEAN ONLY if cleanVin != null, commercialApiConfigured == true, CarsXE succeeded with 0 flagged events, AND recallFetchSucceeded == true with 0 open recalls (never claim Clean on partial/failed/unconfigured data).
+        val cleanVin = report.vin
+            ?.let { VinValidator.sanitizeInput(it) }
+            ?.takeIf { VinValidator.isValid(it) }
+        val isClean = cleanVin != null &&
+            report.commercialApiConfigured &&
+            report.carsXeSucceeded &&
+            !hasFlaggedEvent &&
+            report.recallFetchSucceeded &&
+            report.recalls.isEmpty()
+
+        if (isClean) {
+            return LemonCheckSummary(
+                status = LemonCheckStatus.CLEAN,
+                badgeLabel = "Clean History",
+                explanation = "CarsXE verified 0 title brands/salvage events and NHTSA reports 0 open safety recalls."
+            )
+        }
+
+        // 4. NEEDS_VIN if cleanVin == null.
+        if (cleanVin == null) {
+            return LemonCheckSummary(
+                status = LemonCheckStatus.NEEDS_VIN,
+                badgeLabel = "VIN Required",
+                explanation = "Provide 17-character VIN to verify title and recall records."
+            )
+        }
+
+        // 5. PARTIAL otherwise (e.g., CarsXE unconfigured/failed or NHTSA unreachable).
+        return LemonCheckSummary(
+            status = LemonCheckStatus.PARTIAL,
+            badgeLabel = "Partial Check",
+            explanation = if (!report.commercialApiConfigured) {
+                "NHTSA recalls checked; CARSXE_API_KEY required for inline title records."
+            } else if (!report.carsXeSucceeded) {
+                "CarsXE lookup incomplete or failed; verify with CARFAX / AutoCheck."
+            } else if (!report.recallFetchSucceeded) {
+                "NHTSA recall service was unreachable; try again shortly."
+            } else {
+                "Preliminary records check; review provider reports for complete details."
+            }
+        )
+    }
+
+    fun formatReportFreshness(report: VehicleHistoryReport, now: Long = System.currentTimeMillis()): String {
+        if (report.fetchedAtEpochMs <= 0L) return "Checked just now"
+        val diffMs = (now - report.fetchedAtEpochMs).coerceAtLeast(0L)
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(diffMs)
+        val hours = TimeUnit.MILLISECONDS.toHours(diffMs)
+        val days = TimeUnit.MILLISECONDS.toDays(diffMs)
+
+        val relativeTime = when {
+            minutes < 1 -> "just now"
+            minutes < 60 -> "$minutes min ago"
+            hours < 24 -> "$hours hr${if (hours > 1) "s" else ""} ago"
+            days == 1L -> "yesterday"
+            else -> "$days days ago"
+        }
+
+        return if (report.fromCache) {
+            "Cached · Updated $relativeTime"
+        } else {
+            "Checked $relativeTime"
+        }
+    }
+}
+
+fun computeLemonCheckSummary(report: VehicleHistoryReport): LemonCheckSummary =
+    LemonCheckEngine.computeLemonCheckSummary(report)
+
+fun formatReportFreshness(report: VehicleHistoryReport, now: Long = System.currentTimeMillis()): String =
+    LemonCheckEngine.formatReportFreshness(report, now)
+

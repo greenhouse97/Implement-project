@@ -1387,6 +1387,12 @@ fun ProfileScreen(
                         successMessage = message
                     )
                 },
+                onDeferDueAtPickup = { request ->
+                    viewModel.deferGigLeaseDueAtPickup(
+                        application = livePickupApp,
+                        request = request
+                    )
+                },
                 onDismiss = { activePickupAppId = null }
             )
         }

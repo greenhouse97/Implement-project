@@ -170,6 +170,36 @@ data class FlexiblePaymentOutcome(
     val updatedAchExceptionItems: List<AchExceptionItem>
 )
 
+data class DueAtPickupDeferralRequest(
+    val payTodayUsd: Long,
+    val firstDueOffsetDays: Int,
+    val reasonNote: String = "",
+    val channel: BillingPaymentChannel = BillingPaymentChannel.EXTERNAL_ACH
+)
+
+data class DueAtPickupDeferralPreview(
+    val paidTodayUsd: Long,
+    val deferredAmountUsd: Long,
+    val firstDueOffsetDays: Int,
+    val newFirstDueDateIso: String,
+    val projectedCarriedShortfallUsd: Long,
+    val projectedNextCycleTotalUsd: Long
+)
+
+data class DueAtPickupDeferralOutcome(
+    val newLog: GigLeasePaymentLog,
+    val updatedLogs: List<GigLeasePaymentLog>,
+    val updatedCarriedShortfallUsd: Long,
+    val deferredAmountUsd: Long,
+    val paidTodayUsd: Long,
+    val pickupSettlementConfirmed: Boolean,
+    val firstDueDateOffsetDays: Int,
+    val firstDueDateIso: String,
+    val pickupScheduleNote: String,
+    val lastShortfallNote: String,
+    val insufficientFundsDeclaredAtIso: String
+)
+
 data class PaperMailPreferences(
     val paperMailEnabled: Boolean,
     val scope: PaperMailScope,
@@ -189,6 +219,7 @@ object GigLeaseBillingEngine {
     const val MAX_ACH_ITEMS = 20
     const val MAX_INSTITUTION_CHARS = 48
     const val MAX_SHORTFALL_NOTE_CHARS = 180
+    const val PICKUP_DEFERRAL_NOTE_PREFIX = "Due-at-pickup deferred"
 
     private val rawBankDigitPattern = Regex("\\b\\d{8,17}\\b")
 
@@ -399,6 +430,136 @@ object GigLeaseBillingEngine {
                 bankInstitutionLabel = safeInstitution,
                 bankAccountLast4 = safeLast4.ifBlank { application.bankAccountLast4 },
                 updatedAchExceptionItems = updatedAchItems
+            )
+        )
+    }
+
+    fun isDueAtPickupDeferred(application: GigLeaseApplication): Boolean {
+        val inLogs = application.leasePaymentLogs.any { log ->
+            log.referenceNote.contains(PICKUP_DEFERRAL_NOTE_PREFIX, ignoreCase = true)
+        }
+        val inNote = application.pickupScheduleNote.trim().startsWith(PICKUP_DEFERRAL_NOTE_PREFIX, ignoreCase = true)
+        return inLogs || inNote
+    }
+
+    fun computeDueAtPickupDeferralPreview(
+        application: GigLeaseApplication,
+        payTodayUsd: Long,
+        firstDueOffsetDays: Int,
+        todayIso: String = GigLeasePickupPaymentEngine.todayIsoDate()
+    ): DueAtPickupDeferralPreview {
+        val totalDue = application.totalDueAtPickupUsd.coerceAtLeast(0L)
+        val paidTodayClamped = payTodayUsd.coerceIn(0L, totalDue)
+        val deferredAmount = (totalDue - paidTodayClamped).coerceAtLeast(0L)
+        val cleanOffsetDays = firstDueOffsetDays.coerceIn(3, 14)
+
+        val newFirstDueDateIso = try {
+            java.time.LocalDate.parse(todayIso.trim())
+                .plusDays(cleanOffsetDays.toLong())
+                .toString()
+        } catch (_: Exception) {
+            todayIso.trim()
+        }.take(16)
+
+        val projectedCarriedShortfallUsd = (application.carriedForwardShortfallUsd.coerceAtLeast(0L) + deferredAmount)
+            .coerceIn(0L, 50_000L)
+        val projectedNextCycleTotalUsd = calculateBillSummary(application).basePeriodDueUsd + projectedCarriedShortfallUsd
+
+        return DueAtPickupDeferralPreview(
+            paidTodayUsd = paidTodayClamped,
+            deferredAmountUsd = deferredAmount,
+            firstDueOffsetDays = cleanOffsetDays,
+            newFirstDueDateIso = newFirstDueDateIso,
+            projectedCarriedShortfallUsd = projectedCarriedShortfallUsd,
+            projectedNextCycleTotalUsd = projectedNextCycleTotalUsd
+        )
+    }
+
+    fun applyDueAtPickupDeferral(
+        application: GigLeaseApplication,
+        request: DueAtPickupDeferralRequest,
+        todayIso: String = GigLeasePickupPaymentEngine.todayIsoDate(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Result<DueAtPickupDeferralOutcome> {
+        if (application.pickupSettlementConfirmed) {
+            return Result.failure(IllegalStateException("Due-at-pickup is already marked paid."))
+        }
+        if (isDueAtPickupDeferred(application)) {
+            return Result.failure(IllegalStateException("Due-at-pickup balance has already been deferred."))
+        }
+
+        val preview = computeDueAtPickupDeferralPreview(
+            application = application,
+            payTodayUsd = request.payTodayUsd,
+            firstDueOffsetDays = request.firstDueOffsetDays,
+            todayIso = todayIso
+        )
+
+        val sanitizedReason = redactRawBankDigits(request.reasonNote).trim()
+        val referenceNote = if (preview.deferredAmountUsd > 0L) {
+            buildString {
+                append(PICKUP_DEFERRAL_NOTE_PREFIX)
+                append(" · Paid \$${preview.paidTodayUsd}, Deferred \$${preview.deferredAmountUsd}")
+                if (sanitizedReason.isNotBlank()) {
+                    append(" ($sanitizedReason)")
+                }
+            }.take(GigLeasePickupPaymentEngine.MAX_PAYMENT_NOTE_CHARS)
+        } else {
+            "Due-at-pickup paid in full"
+        }
+
+        val log = GigLeasePickupPaymentEngine.sanitizePaymentLog(
+            GigLeasePaymentLog(
+                paymentId = GigLeasePickupPaymentEngine.newPaymentId(),
+                amountUsd = preview.paidTodayUsd,
+                shortfallRolledUsd = preview.deferredAmountUsd,
+                insufficientFundsDeclared = preview.deferredAmountUsd > 0L,
+                daysCovered = if (preview.deferredAmountUsd == 0L) 7 else 0,
+                paidDateIso = todayIso,
+                referenceNote = referenceNote,
+                createdAtMillis = nowMillis,
+                paymentChannel = request.channel.key,
+                bankRefLast4 = ""
+            ),
+            fallbackDateIso = todayIso
+        )
+
+        val pickupSettlementConfirmed: Boolean
+        val updatedCarriedShortfallUsd: Long
+        val insufficientFundsDeclaredAtIso: String
+        val lastShortfallNote: String
+        val pickupScheduleNote: String
+
+        if (preview.deferredAmountUsd == 0L) {
+            pickupSettlementConfirmed = true
+            updatedCarriedShortfallUsd = application.carriedForwardShortfallUsd.coerceIn(0L, 50_000L)
+            insufficientFundsDeclaredAtIso = application.insufficientFundsDeclaredAtIso.take(16)
+            lastShortfallNote = application.lastShortfallNote.take(180)
+            pickupScheduleNote = "Paid in full (\$${preview.paidTodayUsd}) on $todayIso".take(160)
+        } else {
+            pickupSettlementConfirmed = false
+            updatedCarriedShortfallUsd = preview.projectedCarriedShortfallUsd
+            insufficientFundsDeclaredAtIso = todayIso.take(16)
+            lastShortfallNote = "Due-at-pickup deferred: \$${preview.deferredAmountUsd} rolled to next bill (paid \$${preview.paidTodayUsd} on $todayIso); first due ${preview.newFirstDueDateIso}.".take(180)
+            pickupScheduleNote = "$PICKUP_DEFERRAL_NOTE_PREFIX: \$${preview.deferredAmountUsd} rolled · due ${preview.newFirstDueDateIso}".take(160)
+        }
+
+        val updatedLogs = (listOf(log) + application.leasePaymentLogs)
+            .take(GigLeasePickupPaymentEngine.MAX_PAYMENT_LOGS)
+
+        return Result.success(
+            DueAtPickupDeferralOutcome(
+                newLog = log,
+                updatedLogs = updatedLogs,
+                updatedCarriedShortfallUsd = updatedCarriedShortfallUsd,
+                deferredAmountUsd = preview.deferredAmountUsd,
+                paidTodayUsd = preview.paidTodayUsd,
+                pickupSettlementConfirmed = pickupSettlementConfirmed,
+                firstDueDateOffsetDays = preview.firstDueOffsetDays,
+                firstDueDateIso = preview.newFirstDueDateIso,
+                pickupScheduleNote = pickupScheduleNote,
+                lastShortfallNote = lastShortfallNote,
+                insufficientFundsDeclaredAtIso = insufficientFundsDeclaredAtIso
             )
         )
     }

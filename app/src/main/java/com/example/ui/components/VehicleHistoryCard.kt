@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -46,9 +47,57 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.CarListing
+import com.example.data.remote.LemonCheckStatus
+import com.example.data.remote.LemonCheckSummary
 import com.example.data.remote.VehicleHistoryService
 import com.example.data.remote.VehicleHistoryUiState
 import com.example.data.remote.VinValidator
+import com.example.data.remote.computeLemonCheckSummary
+import com.example.data.remote.formatReportFreshness
+
+@Composable
+fun LemonCheckBadge(
+    summary: LemonCheckSummary,
+    modifier: Modifier = Modifier
+) {
+    val (containerColor, contentColor) = when (summary.status) {
+        LemonCheckStatus.CLEAN -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        LemonCheckStatus.OPEN_RECALLS -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        LemonCheckStatus.FLAGGED -> MaterialTheme.colorScheme.error to MaterialTheme.colorScheme.onError
+        LemonCheckStatus.NEEDS_VIN -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        LemonCheckStatus.PARTIAL -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+    }
+
+    Surface(
+        shape = RoundedCornerShape(50.dp),
+        color = containerColor,
+        modifier = modifier.testTag("lemon_check_badge_${summary.status.name.lowercase()}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val icon = when (summary.status) {
+                LemonCheckStatus.CLEAN -> Icons.Rounded.VerifiedUser
+                LemonCheckStatus.OPEN_RECALLS, LemonCheckStatus.FLAGGED -> Icons.Rounded.WarningAmber
+                LemonCheckStatus.NEEDS_VIN -> Icons.Rounded.Shield
+                LemonCheckStatus.PARTIAL -> Icons.AutoMirrored.Rounded.FactCheck
+            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "Lemon Check: ${summary.badgeLabel}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = contentColor
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -142,6 +191,45 @@ fun VehicleHistoryReportCard(
                 }
             }
 
+            val matchingReport = (historyState as? VehicleHistoryUiState.Success)?.report?.takeIf {
+                it.listingId == listing.id || (cleanVin != null && it.vin == cleanVin)
+            }
+
+            if (matchingReport != null) {
+                val summary = computeLemonCheckSummary(matchingReport)
+                val freshness = formatReportFreshness(matchingReport)
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("lemon_check_card_summary")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LemonCheckBadge(summary = summary)
+                            Text(
+                                text = freshness,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = summary.explanation,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             Button(
                 onClick = onViewReport,
                 enabled = !isLoadingThisListing,
@@ -226,7 +314,8 @@ fun VehicleHistoryReportCard(
 fun VehicleHistoryReportDialog(
     historyState: VehicleHistoryUiState,
     onRetry: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRefresh: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
 
@@ -281,6 +370,72 @@ fun VehicleHistoryReportDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+
+                        val summary = computeLemonCheckSummary(report)
+                        val freshness = formatReportFreshness(report)
+
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lemon_check_dialog_summary")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LemonCheckBadge(summary = summary)
+                                    Text(
+                                        text = freshness,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = summary.explanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+
+                                if (onRefresh != null) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Re-checks CarsXE & NHTSA",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(
+                                            onClick = onRefresh,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("refresh_history_report_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Refresh Report")
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         HorizontalDivider()
